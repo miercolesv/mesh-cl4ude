@@ -1,6 +1,6 @@
 #!/usr/bin/ucode
 'use strict';
-// Local streaming validator and replay reducer. No listeners or control actions.
+// Live worker and replay reducer. No listeners or control actions.
 const fs = require('fs');
 const nodes = {};
 const MAC = /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/;
@@ -129,10 +129,44 @@ function reduce(e) {
         warnings:e.data.warnings };
 }
 
+const watch = ARGV[0] === 'watch';
+const id = ARGV[1], host = ARGV[2];
+let history = [], lastBoot, accepted = 0;
+function publish(e, result) {
+    if (lastBoot != e.boot_id) history = [];
+    lastBoot = e.boot_id;
+    let clients = [], busy = {};
+    for (let i = 0; i < length(result.radios); i++) {
+        let r = result.radios[i], b = e.data.bss[i];
+        r.channel = b.channel;
+        r.noise_dbm = b.survey?.noise_dbm;
+        busy[r.dev] = r.busy_pct;
+        for (let c in (b.clients || [])) {
+            if (length(clients) >= 64) break;
+            push(clients, { dev:r.dev, mac:c.mac, signal_dbm:c.signal_dbm,
+                tx_kbps:c.tx_kbps, rx_kbps:c.rx_kbps });
+        }
+    }
+    push(history, busy);
+    if (length(history) > 30) shift(history);
+    let path = '/var/run/meshmon/' + id + '.json';
+    let body = sprintf('%J', { seen:clock(true)[0], board:e.data.board,
+        release:e.data.release, clients, history, radios:result.radios,
+        warnings:result.warnings, links:result.links });
+    check(fs.writefile(path + '.tmp', body) == length(body) &&
+        fs.rename(path + '.tmp', path), 'cache write');
+    accepted++;
+}
+
 function process(line) {
     let e = json(line);
     validate(e);
+    if (watch) check(e.node_id === id, 'unexpected node');
     let result = reduce(e);
+    if (watch) {
+        if (result.state == 'accepted') publish(e, result);
+        return;
+    }
     if (type(result) == 'string') result = { state:result };
     result.node_id = e.node_id;
     result.seq = e.seq;
@@ -152,16 +186,49 @@ function finish() {
     line = '';
     overflow = false;
 }
-while (true) {
-    let chunk = fs.stdin.read(4096);
-    if (!chunk) break;
-    let parts = split(chunk, '\n');
-    for (let i = 0; i < length(parts); i++) {
-        if (i) finish();
-        if (length(line) + length(parts[i]) > 262144) overflow = true;
-        if (!overflow) line += parts[i];
+function consume(input) {
+    line = "";
+    overflow = false;
+    while (true) {
+        let chunk = input.read(4096);
+        if (!chunk) break;
+        let parts = split(chunk, '\n');
+        for (let i = 0; i < length(parts); i++) {
+            if (i) finish();
+            if (length(line) + length(parts[i]) > 262144) overflow = true;
+            if (!overflow) line += parts[i];
+        }
     }
+    if (!watch && (length(line) || overflow)) finish();
 }
-if (length(line) || overflow) finish();
-if (!count) warn('Expected newline-delimited v1 snapshots on stdin\n');
-exit((bad || !count) ? 1 : 0);
+
+if (!length(ARGV)) {
+    consume(fs.stdin);
+    if (!count) warn('Expected newline-delimited v1 snapshots on stdin\n');
+    exit((bad || !count) ? 1 : 0);
+}
+if (!watch || length(ARGV) != 3 || !match(id, /^[a-zA-Z0-9][a-zA-Z0-9_]{0,31}$/) ||
+    !match(host, /^[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}$/) ||
+    index(id + host, '\n') >= 0) exit(2);
+gc('start');
+let command = '/usr/bin/mesh-agent ' + id + ' stream';
+if (host != 'local')
+    command = '/usr/bin/dbclient -T -K 10 -I 35 -o BatchMode=yes ' +
+        '-o StrictHostKeyChecking=yes -o PasswordAuthentication=no ' +
+        '-i /etc/meshmon.key root@' + host + ' ' + command;
+let delay = 1;
+while (true) {
+    let before = accepted;
+    let pipe = fs.popen('exec ' + command + ' </dev/null', 'r');
+    if (pipe) {
+        consume(pipe);
+        pipe.close();
+    }
+    // Never derive airtime across a disconnected session.
+    history = [];
+    if (nodes[id]) nodes[id].prev = {};
+    if (before != accepted) delay = 1;
+    warn(sprintf('meshmon %s disconnected, retry in %ds\n', id, delay));
+    sleep(delay * 1000);
+    delay = delay >= 16 ? 30 : delay * 2;
+}

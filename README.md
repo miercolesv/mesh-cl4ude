@@ -2,7 +2,7 @@
 
 Read-only Wi-Fi and Ethernet observation for vanilla OpenWrt 25.12.6. This is the first working slice of the [mesh-system plan](https://github.com/miercolesv/mesh-system/blob/main/docs/MASTER_IMPLEMENTATION_PLAN.md).
 
-The agent runs once and exits. The controller validates snapshots locally and computes channel utilization between samples. A workstation helper can collect several APs over existing SSH sessions. Nothing installs a service, writes UCI, changes bridges, restarts Wi-Fi, initiates scans or sends steering requests. Keep usteer running as usual.
+**[Set up live monitoring on the Flint 2](docs/LIVE.md)** to see the wired topology, reporting state, negotiated rates, stations and channel utilization under LuCI → Status → Mesh topology. The controller maintains an SSH stream to each remote agent. The local agent runs directly. Monitoring leaves Wi-Fi, bridges and usteer unchanged.
 
 ## Try it without hardware
 
@@ -13,6 +13,8 @@ python3 tools/observe.py --demo
 ```
 
 This replays two rounds from four **synthetic** nodes. The first round has no prior survey, so busy time shows as `?`. The second shows 31%, 25%, 45% and 12% on the simulated 5 GHz radios. The incomplete 2.4 GHz data is deliberate. These are sample inputs, not measurements of the deployment.
+
+For a clickable offline preview of the LuCI view run `python3 tools/preview.py` and open `build/demo.html`. It uses the same synthetic fixture.
 
 ## Observe OpenWrt over SSH
 
@@ -40,8 +42,9 @@ ucode packages/mesh-controller/files/mesh-controller < captures/hall.local.jsonl
 
 | Component | Current behavior |
 | --- | --- |
-| [mesh-agent](packages/mesh-agent/files/mesh-agent) | One v1 snapshot on stdout. Reads system board, hostapd status and clients, nl80211 survey, and Ethernet sysfs. |
-| [mesh-controller](packages/mesh-controller/files/mesh-controller) | Reads finite newline-delimited v1 input on stdin. Emits summary JSON per snapshot. No network listener, persistent state or dashboard. |
+| [mesh-agent](packages/mesh-agent/files/mesh-agent) | One v1 snapshot or a continuous stream. Reads system board, hostapd status and clients, nl80211 survey, and Ethernet sysfs. |
+| [mesh-controller](packages/mesh-controller/files/mesh-controller) | Validates v1 input in replay or supervised live mode. Keeps recent telemetry in RAM. |
+| [luci-app-mesh](packages/luci-app-mesh/files/mesh.js) | Read-only rpcd method and polling LuCI dashboard. |
 | [observe.py](tools/observe.py) | Workstation convenience command for concurrent SSH samples and a human-readable summary. |
 
 Build unsigned, architecture-independent test APKs on Linux with the official OpenWrt 25.12.6 SDK unpacked. The build uses the SDK's own fakeroot and APK v3 tools.
@@ -51,7 +54,7 @@ export STAGING_DIR_HOST=/absolute/path/to/openwrt-sdk/staging_dir/host
 ./tools/build-apk.sh
 ```
 
-Outputs go to `dist/`. The agent package declares ucode, fs, ubus and nl80211 dependencies. The controller only needs ucode and fs. These test builds have no installation hooks, signing key or production feed. Package integrity checks do not establish publisher trust. Use the SSH path for early testing.
+Outputs go to `dist/`. The agent package declares ucode, fs, ubus and nl80211 dependencies. The live controller uses Dropbear and the dashboard requires LuCI and rpcd with ucode. These test builds have no installation hooks, signing key or production feed. Package integrity checks do not establish publisher trust. Use the SSH path for early testing.
 
 ## Development
 
@@ -62,4 +65,4 @@ ucode packages/mesh-controller/files/mesh-controller < tests/fixtures/home.jsonl
 
 Tests require Python 3.9+ and ucode with fs. Set `UCODE` to an alternate executable and `UCLIB` to a directory of native modules when testing a local build. The suite supplies mock ubus, nl80211, sysfs and SSH. It never contacts a real AP.
 
-See the [snapshot contract](docs/SNAPSHOT.md) for units, rejection rules and limits. Next steps are checking real board capabilities, comparing driver counters with hostapd data and measuring resource use. Automatic adoption, configuration synchronization, persistent controller operation and active steering are future work.
+See the [snapshot contract](docs/SNAPSHOT.md) for units, rejection rules and limits. Next steps are checking real board capabilities, comparing driver counters with hostapd data and measuring resource use. Automatic adoption, configuration synchronization and active steering are future work.

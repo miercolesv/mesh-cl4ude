@@ -1,0 +1,27 @@
+#!/bin/sh /etc/rc.common
+START=95
+USE_PROCD=1
+
+start_node() {
+    local host
+    config_get host "$1" host
+    [ -n "$host" ] || return 0
+    procd_open_instance "$1"
+    procd_set_param command /usr/bin/mesh-controller watch "$1" "$host"
+    procd_set_param env HOME=/root
+    procd_set_param stderr 1
+    procd_set_param respawn 3600 5 5
+    procd_close_instance
+}
+
+start_service() {
+    [ -f /etc/config/meshmon ] || return 0
+    mkdir -p /var/run/meshmon || return 1
+    chmod 700 /var/run/meshmon || return 1
+    config_load meshmon
+    config_foreach start_node node
+}
+
+service_triggers() {
+    procd_add_reload_trigger meshmon
+}

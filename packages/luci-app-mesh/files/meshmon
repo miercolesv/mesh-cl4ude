@@ -1,0 +1,30 @@
+'use strict';
+const fs = require('fs');
+
+function status() {
+    let nodes = [], now = clock(true)[0];
+    let cursor = require('uci').cursor();
+    cursor.foreach('meshmon', 'node', function(cfg) {
+        let id = cfg['.name'];
+        if (!cfg.host || !match(id, /^[a-zA-Z0-9][a-zA-Z0-9_]{0,31}$/)) return;
+        let n = { id, label:cfg.label || id, parent:cfg.parent || null,
+            port:cfg.port || null, state:'waiting', age:null };
+        push(nodes, n);
+        try {
+            let s = json(fs.readfile('/var/run/meshmon/' + id + '.json'));
+            if (type(s.seen) != 'int' || s.seen > now) return;
+            n.age = now - s.seen;
+            n.board = s.board;
+            n.release = s.release;
+            if (n.age >= 30) {
+                n.state = 'stale';
+                return;
+            }
+            n.state = length(s.warnings) ? 'partial' : 'online';
+            for (let k in ['clients','links','history','radios','warnings']) n[k] = s[k];
+        } catch (e) {}
+    });
+    return { nodes };
+}
+
+return { meshmon: { status: { call: status } } };

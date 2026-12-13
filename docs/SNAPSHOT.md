@@ -37,3 +37,9 @@ The development checks used the v25.12.6 ucode source pin 85922056ef7abeace3cca3
 2. Compare associated counts with LuCI and check the reported WAN or LAN port against the known cable and negotiated rate. Confirm the down ports have no positive speed.
 3. If survey data is available, check a quiet interval and a loaded interval. Record any missing counters. Do not equate missing counters with idle airtime.
 4. Verify no radio restart or bridge membership change. Record CPU and memory overhead and sanitize any saved captures before sharing.
+
+## Live transport
+
+`mesh-agent NODE stream` flushes each record immediately. It adds JSON whitespace before LF to align each frame to 4096 bytes including the delimiter. This allows bounded block reads over an open SSH pipe. The 256 KiB limit includes padding. The one-shot command stays unpadded.
+
+`mesh-controller watch NODE HOST` validates the configured identity before reduction. Only accepted records advance the cache timestamp. A truncated final line is dropped on disconnect. The worker retains ordering checks across reconnects and resets the survey baseline and history. See [live setup](LIVE.md) for the read-only status interface.
