@@ -37,13 +37,13 @@ function unique(seen, value) {
 
 function validate(e) {
     shape(e, 'v kind node_id boot_id seq age_ms data');
-    check(e.v === 1 && e.kind === 'snapshot', 'version or kind');
+    check((e.v === 1 || e.v === 2) && e.kind === 'snapshot', 'version or kind');
     name(e.node_id, /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$/);
     name(e.boot_id, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
     number(e.seq, 0, 9007199254740991, 'seq');
     number(e.age_ms, 0, 86400000, 'age_ms');
     let d = e.data;
-    shape(d, 'board release links bss warnings');
+    shape(d, 'board release links bss warnings' + (e.v === 2 ? ' roam' : ''));
     text(d.board, 128, 'board');
     text(d.release, 64, 'release');
     list(d.warnings, 128);
@@ -89,6 +89,38 @@ function validate(e) {
             optional(c.signal_dbm, -127, -1, 'signal');
             for (let key in ['tx_kbps','rx_kbps','tx_bytes','rx_bytes'])
                 optional(c[key], 0, 9007199254740991, key);
+        }
+    }
+    if (e.v === 2) {
+        let r = d.roam, radios = {}, stations = {};
+        shape(r, 'available radios stations');
+        check(type(r.available) == 'bool', 'usteer');
+        list(r.radios, 32);
+        list(r.stations, 64);
+        for (let b in r.radios) {
+            shape(b, 'bssid encryption');
+            name(b.bssid, MAC);
+            check(ids[b.bssid], 'unknown radio');
+            unique(radios, b.bssid);
+            name(b.encryption, /^[a-z0-9+_-]{1,32}$/);
+        }
+        for (let s in r.stations) {
+            shape(s, 'mac bssid reports capable state code age');
+            name(s.mac, MAC);
+            name(s.bssid, MAC);
+            check(radios[s.bssid] && type(s.capable) == 'bool', 'observation');
+            unique(stations, s.bssid + '/' + s.mac);
+            if (s.state != null) name(s.state, /^[A-Za-z0-9_\/-]{1,48}$/);
+            optional(s.code, 0, 255, 'response');
+            optional(s.age, 1, 15000, 'age');
+            check((s.code == null) == (s.age == null), 'response age');
+            list(s.reports, 16);
+            for (let m in s.reports) {
+                shape(m, 'bssid age rcpi');
+                name(m.bssid, MAC);
+                number(m.age, 0, 15000, 'report age');
+                number(m.rcpi, 1, 219, 'rcpi');
+            }
         }
     }
 }
@@ -139,6 +171,31 @@ function kbps(raw, release) {
     return release === '25.12.6' ? int(raw / 100) : raw;
 }
 
+function roaming(e, result) {
+    if (e.v != 2) return null;
+    let desired;
+    try { desired = json(fs.readfile('/etc/mesh-sync/desired.json')); } catch (err) { return null; }
+    if (!desired?.revision) return null;
+    let r = e.data.roam, byId = {}, stations = {}, radios = [];
+    for (let b in r.radios) byId[b.bssid] = b.encryption;
+    for (let s in r.stations) stations[s.bssid + '/' + s.mac] = s;
+    let count = 0;
+    for (let i = 0; i < length(e.data.bss); i++) {
+        let b = e.data.bss[i];
+        if (b.status !== 'ENABLED' || b.ssid !== desired.profile.ssid ||
+            byId[b.bssid] !== desired.profile.encryption || b.clients == null) continue;
+        let clients = [];
+        for (let c in b.clients) {
+            if (!c.authorized || count >= 64) continue;
+            let obs = stations[b.bssid + '/' + c.mac];
+            push(clients, { mac:c.mac, signal:c.signal_dbm, tx:c.tx_bytes, rx:c.rx_bytes, obs });
+            count++;
+        }
+        push(radios, { bssid:b.bssid, freq:b.frequency_mhz, busy:result.radios[i].busy_pct, clients });
+    }
+    return { revision:desired.revision, available:r.available, seq:e.seq, radios };
+}
+
 function publish(e, result) {
     if (lastBoot != e.boot_id) history = [];
     lastBoot = e.boot_id;
@@ -174,7 +231,7 @@ function publish(e, result) {
     if (length(history) > 30) shift(history);
     let path = '/var/run/meshmon/' + id + '.json';
     let body = sprintf('%J', { seen:clock(true)[0], board:e.data.board,
-        release:e.data.release, clients, history, radios, weak,
+        release:e.data.release, clients, history, radios, weak, roam:roaming(e, result),
         warnings:result.warnings, links:result.links });
     check(fs.writefile(path + '.tmp', body) == length(body) &&
         fs.rename(path + '.tmp', path), 'cache write');

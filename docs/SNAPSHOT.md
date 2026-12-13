@@ -43,3 +43,7 @@ The development checks used the v25.12.6 ucode source pin 85922056ef7abeace3cca3
 `mesh-agent NODE stream` flushes each record immediately. It adds JSON whitespace before LF to align each frame to 4096 bytes including the delimiter. This allows bounded block reads over an open SSH pipe. The 256 KiB limit includes padding. The one-shot command stays unpadded.
 
 `mesh-controller watch NODE HOST` validates the configured identity before reduction. Only accepted records advance the cache timestamp. A truncated final line is dropped on disconnect. The worker retains ordering checks across reconnects and resets the survey baseline and history. See [live setup](LIVE.md) for the read-only status interface.
+
+## Managed stream v2
+
+The one-shot command keeps v1. The 0.4.0 streaming agent adds a strict data.roam object when local mesh-sync targets are configured. Its fields are available, radios and stations. Each managed radio identifies its BSSID and encryption. Station observations carry a station MAC, source BSSID, BTM capability, usteer state, nullable last response code and age in ms, and a bounded list of reports with BSSID, age in ms and RCPI. The source is [usteer ubus](https://github.com/openwrt/usteer/blob/master/ubus.c). The collector reads existing reports only. Consumers accept v1 and v2. The roaming worker requires v2. See [eligibility and timing](ROAMING.md).

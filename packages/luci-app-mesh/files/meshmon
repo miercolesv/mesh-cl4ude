@@ -60,4 +60,13 @@ function status() {
     return { nodes };
 }
 
-return { meshmon: { status: { call: status } } };
+function roaming() {
+    try {
+        let s = json(fs.readfile('/var/run/meshmon/roam'));
+        let age = clock(true)[0] - s.seen;
+        if (age >= 0 && age < 8) return s;
+    } catch (e) {}
+    return { unavailable:true };
+}
+
+return { meshmon: { status: { call: status }, roaming: { call:roaming } } };

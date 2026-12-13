@@ -1,6 +1,8 @@
-# Mesh Wi-Fi 0.3.1
+# Mesh Wi-Fi management
 
-## Upgrade an initialized 0.3.0 controller
+## Enable the management page on an initialized 0.3.0 controller
+
+For the complete 0.4.0 roaming upgrade also follow [the roaming instructions](ROAMING.md).
 
 Use a wired administrative connection to the Flint 2. Wait for any pending rollout to finish and check `mesh-sync status`. Keep your current keys, node configuration and desired revision. The existing remote 0.3.0-r2 receivers and monitoring agents remain compatible. For a first installation follow [monitoring](LIVE.md) and [profile setup](SYNC.md).
 
@@ -8,14 +10,14 @@ The APKs are unsigned development builds. Verify them against your trusted build
 
 ```powershell
 $Flint = "192.168.1.1"
-scp -O mesh-sync-0.3.1-r1.apk luci-app-mesh-0.3.1-r1.apk "root@${Flint}:/tmp/"
+scp -O mesh-sync-0.4.0-r1.apk luci-app-mesh-0.4.0-r1.apk "root@${Flint}:/tmp/"
 ssh "root@$Flint"
 ```
 
 On the Flint run
 
 ```sh
-apk add --allow-untrusted /tmp/mesh-sync-0.3.1-r1.apk /tmp/luci-app-mesh-0.3.1-r1.apk &&
+apk add --allow-untrusted /tmp/mesh-sync-0.4.0-r1.apk /tmp/luci-app-mesh-0.4.0-r1.apk &&
 /etc/init.d/meshsync restart &&
 /etc/init.d/rpcd restart
 ```

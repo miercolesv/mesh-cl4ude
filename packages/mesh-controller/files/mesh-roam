@@ -1,0 +1,312 @@
+#!/usr/bin/ucode
+'use strict';
+// Shadow policy only. The live reader has no steering or configuration calls.
+const fs = require('fs');
+const run = '/var/run/meshmon/';
+let memory = {}, history = [], revision, lastTime;
+function read(path) {
+    try { return json(fs.readfile(path)); } catch (e) { return null; }
+}
+function pushLimit(a, value, limit) {
+    push(a, value);
+    if (length(a) > limit) shift(a);
+}
+function median(a) {
+    let v = slice(a), i = int(length(a) / 2);
+    sort(v, (x,y) => x - y);
+    return length(a) % 2 ? v[i] : (v[i-1] + v[i]) / 2;
+}
+function event(now, mac, kind, from, to) {
+    pushLimit(history, { at:now, mac, kind, from, to }, 64);
+}
+function band(f) { return f < 3000 ? 2 : f < 5925 ? 5 : 6; }
+function pathOK(nodes, n) {
+    let seen = {};
+    while (n && !seen[n.id]) {
+        if (!n.ready || n.maintenance) return false;
+        if (n.local) return true;
+        if (!n.up || !n.parent) return false;
+        seen[n.id] = true;
+        n = nodes[n.parent];
+    }
+    return false;
+}
+function fresh(n, now, max) {
+    return n && now >= n && now - n <= max;
+}
+function collect() {
+    let now = clock(true)[0], nodes = {};
+    let d = read('/etc/mesh-sync/desired.json');
+    let c = require('uci').cursor();
+    c.foreach('meshmon','node',function(cfg) {
+        let id = cfg['.name'];
+        if (!match(id, /^[a-zA-Z0-9][a-zA-Z0-9_]{0,31}$/) ||
+            (cfg.host !== 'local' && cfg.sync != '1')) return;
+        let s = read(run + id + '.json'), sync = read('/var/run/mesh-sync/' + id + '.json');
+        let ready = !!(d?.revision && s?.roam?.revision === d.revision &&
+            fresh(s.seen, now, 12) && sync?.revision === d.revision &&
+            sync.state === 'verified' && fresh(sync.at, now, 90));
+        let port, active = [];
+        for (let l in (s?.links || [])) {
+            if (l.dev === cfg.port) port = l;
+            if (l.carrier) push(active, l);
+        }
+        if (!port && (!cfg.port || cfg.port === 'wan') && match(s?.board || '', /^cudy,m3000(-|$)/) &&
+            length(active) == 1 && match(active[0].dev, /^eth[01]$/)) port = active[0];
+        nodes[id] = { id, ready, parent:cfg.parent, local:cfg.host === 'local',
+            maintenance:cfg.roam_disabled == '1', up:port?.carrier === true,
+            seen:s?.seen, seq:s?.roam?.seq, available:s?.roam?.available,
+            radios:ready ? s.roam.radios : [] };
+    });
+    return { now, nodes, revision:d?.revision };
+}
+
+function station(now, mac, r, c, radios) {
+    let m = memory[mac], obs = c.obs;
+    if (!m || now - m.at > 60) m = memory[mac] = { cooldown:0, backoff:0, refusals:0 };
+    let moved = m.id && m.id !== r.bssid;
+    if (moved) {
+        let kind = m.previous == r.bssid && now - m.moveAt <= 60 ? 'returned within 60s' : 'association changed';
+        if (m.pending && now - m.pending.at <= 10)
+            kind = m.pending.to === r.bssid ? 'suggested target authorized' : 'different target authorized';
+        event(now, mac, kind, m.node, r.node.id);
+        m.previous = m.id;
+        m.moveAt = now;
+        m.cooldown = now + 30;
+        m.refusals = 0;
+        m.backoff = 0;
+        m.pending = null;
+        m.response = null;
+        m.accepted = null;
+    }
+    if (m.pending && now - m.pending.at > 10) {
+        event(now, mac, 'no move observed', m.node, m.pending.node);
+        m.pending = null;
+    }
+    if (m.accepted && now - m.accepted > 10) {
+        if (!moved && now - m.at <= 12) event(now, mac, 'accepted without observed move', m.node, null);
+        m.accepted = null;
+    }
+    if (!m.id || moved || now - m.at > 12 || r.node.seq < m.seq || r.freq !== m.freq) {
+        m.signal = [];
+        m.weak = m.loaded = 0;
+        m.pairs = {};
+        m.seq = null;
+        m.tx = m.rx = null;
+        m.last = null;
+    }
+    if (m.last && m.seq === r.node.seq) {
+        let pair = m.pairs[m.last.target];
+        if (pair && (r.node.seq - (pair.s1 < pair.s2 ? pair.s1 : pair.s2) +
+                (now-r.node.seen)*1000 > 10000)) {
+            m.pairs = {};
+            m.last.target = m.last.to = m.last.gain = null;
+            m.last.reason = 'reports expired';
+        }
+        if (m.last.target && (!radios[m.last.target] || radios[m.last.target].freq != pair?.freq)) {
+            m.pairs = {};
+            m.last.target = m.last.to = m.last.gain = null;
+            m.last.reason = 'target unavailable';
+        }
+        return m.last;
+    }
+    let elapsed = (r.node.seq - m.seq) / 1000.0;
+    let traffic = m.tx != null && c.tx != null && m.rx != null && c.rx != null &&
+        c.tx >= m.tx && c.rx >= m.rx && elapsed > 0 && elapsed <= 12 ?
+        (c.tx - m.tx + c.rx - m.rx) * 8 / elapsed : null;
+    m.at = now;
+    m.id = r.bssid;
+    m.freq = r.freq;
+    m.node = r.node.id;
+    m.seq = r.node.seq;
+    m.tx = c.tx;
+    m.rx = c.rx;
+    if (c.signal != null) pushLimit(m.signal, c.signal, 5);
+    else m.signal = [];
+    m.weak = c.signal != null && c.signal < -70 ? m.weak + 1 : 0;
+    m.loaded = r.busy != null && r.busy >= 80 && traffic > 0 ? m.loaded + 1 : 0;
+    let row = m.last = { mac, source:m.node, frequency:r.freq, signal:length(m.signal) ? median(m.signal) : null,
+        baseline:obs?.state, capable:obs?.capable, reason:'stable', to:null, target:null, gain:null };
+    // Responses lack dialog tokens and targets. Treat them as observations only.
+    if (obs?.code != null && obs.age <= 10000) {
+        let stamp = m.seq - obs.age;
+        if (m.response == null || stamp > m.response + 1000) {
+            m.response = stamp;
+            if (obs.code == 0) {
+                m.accepted = now - int(obs.age/1000);
+                event(now, mac, 'BTM accepted', m.node, null);
+            } else {
+                let wait = [60,120,240,300][m.refusals];
+                if (m.refusals < 3) m.refusals++;
+                m.backoff = now + wait;
+                event(now, mac, 'BTM refused (' + obs.code + ')', m.node, null);
+            }
+        }
+    }
+    let reports = {};
+    for (let a in (obs?.reports || [])) {
+        if (a.age + (now-r.node.seen)*1000 > 10000) continue;
+        if (!reports[a.bssid] || a.age < reports[a.bssid].age) reports[a.bssid] = a;
+    }
+    let src = reports[r.bssid], best, next = {};
+    for (let id, a in reports) {
+        let t = radios[id];
+        if (!src || !t || t.node.id === m.node || band(t.freq) != band(r.freq) ||
+            (src.age - a.age > 5000 || a.age - src.age > 5000)) continue;
+        let pair = m.pairs[id] || { gains:[], streak:0 };
+        let s1 = m.seq - src.age, s2 = m.seq - a.age;
+        next[id] = pair;
+        if (pair.s1 != null && (s1 <= pair.s1 + 1000 || s2 <= pair.s2 + 1000)) continue;
+        if (pair.s1 != null && (s1 - pair.s1 > 12000 || s2 - pair.s2 > 12000 || pair.freq != t.freq)) {
+            pair.gains = [];
+            pair.streak = 0;
+        }
+        pair.s1 = s1;
+        pair.s2 = s2;
+        pair.freq = t.freq;
+        let gain = (a.rcpi - src.rcpi) / 2.0;
+        pushLimit(pair.gains, gain, 5);
+        let improvement = median(pair.gains);
+        pair.streak = gain >= 6 && improvement >= 6 ? pair.streak + 1 : 0;
+        let busy = t.busy ?? 101;
+        if (m.weak < 3 && m.loaded >= 3 && busy >= r.busy) continue;
+        if (!best || (pair.streak >= 3 && best.streak < 3) ||
+            ((pair.streak >= 3) == (best.streak >= 3) &&
+            (improvement > best.gain || (improvement == best.gain && busy < best.busy))))
+            best = { id, node:t.node.id, gain:improvement, busy, streak:pair.streak };
+    }
+    m.pairs = next;
+    if (now < m.cooldown) row.reason = 'move cooldown';
+    else if (now < m.backoff) row.reason = 'refusal backoff';
+    else if (m.weak < 3 && m.loaded < 3) row.reason = c.signal == null ? 'missing RSSI' :
+        (m.weak || m.loaded ? 'sampling' : 'stable');
+    else if (!obs) row.reason = 'no usteer data';
+    else if (!obs.capable) row.reason = 'BTM unavailable';
+    else if (!best) row.reason = 'need fresh paired reports';
+    else {
+        row.to = best.node;
+        row.target = best.id;
+        row.gain = best.gain;
+        if (best.gain < 6) row.reason = 'gain below 6 dB';
+        else if (best.streak < 3) row.reason = 'confirming gain';
+        else if (traffic == null || (traffic >= 5000000 && best.gain < 12))
+            row.reason = traffic == null ? 'unknown traffic' : 'busy transfer';
+        else {
+            row.reason = 'would suggest';
+            if (!m.pending && (m.suggested !== best.id || now - m.suggestAt >= 30)) {
+                event(now, mac, row.reason, m.node, best.node);
+                m.pending = { at:now, to:best.id, node:best.node };
+                m.suggested = best.id;
+                m.suggestAt = now;
+            }
+        }
+    }
+    return row;
+}
+
+// Optional exact events in imported traces. The polling adapter never invents
+// a request, target or dialog token from usteer's last-response summary.
+let dialogs = {};
+function correlate(frame, radios, counts) {
+    for (let e in (frame.events || [])) {
+        let key = e.mac + '/' + e.source + '/' + e.token;
+        if (e.kind == 'request') {
+            if (length(keys(dialogs)) >= 256 || !radios[e.source] || !radios[e.target]) continue;
+            dialogs[key] = { at:frame.now, mac:e.mac, source:e.source, target:e.target,
+                from:radios[e.source].node.id, to:radios[e.target].node.id };
+        } else if (e.kind == 'response' && dialogs[key] && frame.now - dialogs[key].at <= 5)
+            dialogs[key].code = e.code;
+    }
+    for (let key, q in dialogs) {
+        let elapsed = frame.now - q.at;
+        if (elapsed <= 10 && counts[q.mac] === 1 && !q.moved) {
+            for (let id, r in radios) {
+                if (!r || id == q.source) continue;
+                for (let c in r.clients) {
+                    if (c.mac !== q.mac) continue;
+                    q.moved = true;
+                    event(frame.now, q.mac, id == q.target ? 'trace target authorized' :
+                        'trace different target', q.from, r.node.id);
+                }
+            }
+        }
+        if (q.code != null && !q.reported) {
+            event(frame.now, q.mac, q.code ? 'trace refused' : 'trace accepted', q.from, q.to);
+            q.reported = true;
+        }
+        if (elapsed > 5 && q.code == null && !q.reported) {
+            event(frame.now, q.mac, 'trace no response', q.from, q.to);
+            q.reported = true;
+        }
+        if (elapsed > 10 || (q.moved && q.reported)) {
+            if (!q.moved && q.code === 0)
+                event(frame.now, q.mac, 'trace accepted without observed move', q.from, q.to);
+            delete dialogs[key];
+        }
+    }
+}
+
+function evaluate(frame) {
+    let now = frame.now, nodes = frame.nodes;
+    if (revision !== frame.revision || now < lastTime) {
+        dialogs = {};
+        memory = {};
+        history = [];
+        revision = frame.revision;
+    }
+    lastTime = now;
+    let radios = {}, counts = {}, clients = [], sources = [], excluded = [];
+    for (let id, n in nodes) {
+        if (!pathOK(nodes, n)) { push(excluded, id); continue; }
+        if (n.available) push(sources, id);
+        for (let b in n.radios) {
+            if (exists(radios, b.bssid)) radios[b.bssid] = null;
+            else radios[b.bssid] = { ...b, node:n };
+            for (let c in b.clients) counts[c.mac] = (counts[c.mac] || 0) + 1;
+        }
+    }
+    for (let mac, m in memory) {
+        if (now - m.at > 60) delete memory[mac];
+        else if (counts[mac] != 1) {
+            // A gap or overlapping associations interrupt the evidence streak.
+            m.pairs = {};
+            m.weak = m.loaded = 0;
+            m.last = null;
+            m.signal = [];
+            m.tx = m.rx = null;
+        }
+    }
+    for (let id, r in radios) {
+        if (!r) continue;
+        for (let c in r.clients) {
+            if (counts[c.mac] != 1) continue;
+            if (length(clients) < 256 && (memory[c.mac] || length(keys(memory)) < 512))
+                push(clients, station(now, c.mac, r, c, radios));
+        }
+    }
+    if (frame.events || length(keys(dialogs))) correlate(frame, radios, counts);
+    return { seen:now, revision, clients, sources, excluded, history };
+}
+
+if (ARGV[0] == 'replay') {
+    // Trusted local trace, one normalized controller frame per line.
+    gc('start');
+    while (true) {
+        let line = fs.stdin.read('line');
+        if (!line) break;
+        if (length(trim(line))) print(sprintf('%J\n', evaluate(json(line))));
+    }
+} else if (ARGV[0] == 'sample') {
+    print(sprintf('%J\n', collect()));
+} else if (length(ARGV)) {
+    warn('usage: mesh-roam [sample|replay]\n');
+    exit(2);
+} else {
+    gc('start');
+    while (true) {
+        let body = sprintf('%J', evaluate(collect()));
+        if (fs.writefile(run + 'roam.tmp', body) == length(body))
+            fs.rename(run + 'roam.tmp', run + 'roam');
+        sleep(2000);
+    }
+}

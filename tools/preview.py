@@ -72,6 +72,10 @@ const ui={showModal(title,items){modal.replaceChildren(...items)},hideModal(){mo
 let pending;
 const rpc={declare:({method})=>async(...args)=>{
     if(method==='status')return {nodes};
+    if(method==='roaming')return {seen:90,revision:2,sources:['flint','floor1'],excluded:['hall'],
+        clients:[{mac:'02:00:00:00:01:0c',source:'flint',signal:-79,baseline:'IDLE',
+            to:'floor1',gain:9,reason:'would suggest'}],
+        history:[{at:50,mac:'02:00:00:00:01:0d',kind:'association changed',from:'floor1',to:'flint'}]};
     if(method==='summary')return {...meta,nodes:nodes.map(n=>({...n,...n.sync}))};
     if(method==='submit'){
         const [action,raw]=args,data=JSON.parse(raw);

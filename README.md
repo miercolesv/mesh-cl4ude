@@ -2,9 +2,11 @@
 
 Wi-Fi and Ethernet monitoring with optional SSID synchronization for vanilla OpenWrt 25.12.6. This is the first working slice of the [mesh-system plan](https://github.com/miercolesv/mesh-system/blob/main/docs/MASTER_IMPLEMENTATION_PLAN.md).
 
+**[Upgrade to 0.4.0 and evaluate roaming](docs/ROAMING.md)** in LuCI under Status → Mesh topology → Roaming. The shadow policy compares fresh client reports and records observed moves while usteer remains in control.
+
 **[Set up live monitoring on the Flint 2](docs/LIVE.md)** to see the wired topology, reporting state, negotiated rates, stations and channel utilization under LuCI → Status → Mesh topology. The controller maintains an SSH stream to each remote agent. The local agent runs directly. Monitoring leaves Wi-Fi, bridges and usteer unchanged.
 
-**[Upgrade to 0.3.1 and use native LuCI management](docs/LUCI.md)** for profile preview, apply, rollback, revision history, trusted AP enrollment and the combined client list.
+**[Use native LuCI management](docs/LUCI.md)** for profile preview, apply, rollback, revision history, trusted AP enrollment and the combined client list.
 
 **[Enable centralized SSID sync](docs/SYNC.md)** to publish one profile from the Flint, check a first AP, recover unconfirmed changes and catch up after reconnect. Existing monitoring keys remain read-only. You explicitly select targets and provision a separate restricted sync key. Use a wired management session for changes.
 
@@ -46,9 +48,10 @@ ucode packages/mesh-controller/files/mesh-controller < captures/hall.local.jsonl
 
 | Component | Current behavior |
 | --- | --- |
+| [mesh-roam](packages/mesh-controller/files/mesh-roam) | Passive candidate evaluation, outcome history and local replay. Included in mesh-controller. |
 | [mesh-sync](packages/mesh-sync/files/main.uc) | Optional controller and AP receiver. Preview, publish, verify, reconcile and roll back a shared SSID profile. |
 | [mesh-agent](packages/mesh-agent/files/mesh-agent) | One v1 snapshot or a continuous stream. Reads system board, hostapd status and clients, nl80211 survey, and Ethernet sysfs. |
-| [mesh-controller](packages/mesh-controller/files/mesh-controller) | Validates v1 input in replay or supervised live mode. Keeps recent telemetry in RAM. |
+| [mesh-controller](packages/mesh-controller/files/mesh-controller) | Validates v1 and v2 input in replay or supervised live mode. Keeps recent telemetry in RAM. |
 | [luci-app-mesh](packages/luci-app-mesh/files/mesh.js) | Native LuCI topology and client views plus separate administration RPCs and profile controls. |
 | [observe.py](tools/observe.py) | Workstation convenience command for concurrent SSH samples and a human-readable summary. |
 
@@ -59,7 +62,7 @@ export STAGING_DIR_HOST=/absolute/path/to/openwrt-sdk/staging_dir/host
 ./tools/build-apk.sh
 ```
 
-Outputs go to `dist/`. The agent package declares ucode, fs, ubus and nl80211 dependencies. The live controller uses Dropbear and the dashboard requires LuCI and rpcd with ucode. These test builds have no installation hooks, signing key or production feed. Package integrity checks do not establish publisher trust. Use the SSH path for early testing.
+Outputs go to `dist/`. The agent package declares ucode, fs, UCI, ubus and nl80211 dependencies. The live controller uses Dropbear and the dashboard requires LuCI and rpcd with ucode. These test builds have no installation hooks, signing key or production feed. Package integrity checks do not establish publisher trust. Use the SSH path for early testing.
 
 ## Development
 

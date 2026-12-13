@@ -5,6 +5,8 @@
 
 const read = rpc.declare({ object:'meshmon', method:'status', reject:true });
 
+const readRoaming = rpc.declare({ object:'meshmon', method:'roaming', reject:true });
+
 function el(tag, cls, text) {
     const node = document.createElement(tag);
     if (cls) node.className = cls;
@@ -79,17 +81,43 @@ function clients(nodes) {
             rate(c.tx_kbps), rate(c.rx_kbps)]));
 }
 
+function roaming(box, data, nodes) {
+    box.append(el('h3', '', 'Roaming · Shadow mode'),
+        el('p', '', 'Observation only. Existing steering settings stay in control. A suggestion sends no request.'));
+    if (!data || data.unavailable || !data.revision) {
+        box.append(el('p', 'alert-message warning', 'Waiting for the roaming worker and a published profile.'));
+        return;
+    }
+    const label = id => nodes.find(n => n.id === id)?.label || id;
+    box.append(el('p', '', 'Profile r' + data.revision + ' · usteer data from ' +
+        (data.sources.map(label).join(', ') || 'no APs')));
+    if (data.excluded.length)
+        box.append(el('p', 'alert-message warning', 'Excluded from comparison — ' + data.excluded.map(label).join(', ') +
+            '. Check agent version, synchronization status, maintenance and wired links.'));
+    box.append(el('h3', '', 'Current decisions'),
+        el('p', '', 'RSSI is measured by the serving AP. Gain compares paired client beacon reports on the same band. A dash means no usable measurement.'),
+        table(['Station', 'Serving AP', 'RSSI', 'usteer state', 'Candidate', 'Gain', 'Decision'],
+            data.clients.map(c => [c.mac, label(c.source), display(c.signal, ' dBm'), c.baseline,
+                label(c.to), display(c.gain, ' dB'), c.reason === 'would suggest' ?
+                    el('strong', 'label success', c.reason) : c.reason])),
+        el('h3', '', 'Recent outcomes'),
+        el('p', '', 'Moves are observed associations. Their cause and end-to-end service recovery are unknown.'),
+        table(['Age', 'Station', 'Observation', 'From', 'To'],
+            data.history.slice().reverse().map(e => [display(data.seen-e.at, 's'), e.mac,
+                e.kind, label(e.from), label(e.to)])));
+}
+
 return view.extend({
     handleSaveApply:null, handleSave:null, handleReset:null,
     render() {
         const root = el('div'), head = el('h2', '', 'Mesh topology'), summary = el('p'),
             tabs = el('ul', 'cbi-tabmenu'), content = el('div', 'cbi-section');
         root.append(head, summary, tabs, content);
-        let mode = 'Topology', selected, nodes = [], failed = false;
-        for (const label of ['Topology', 'Clients']) {
+        let mode = 'Topology', selected, shadow, nodes = [], failed = false;
+        for (const label of ['Topology', 'Clients', 'Roaming']) {
             const li = el('li'), a = el('a', '', label);
             a.href = '#';
-            a.onclick = e => { e.preventDefault(); mode = label; draw(); };
+            a.onclick = e => { e.preventDefault(); mode = label; draw(); if (mode === 'Roaming') refresh(); };
             li.append(a);
             tabs.append(li);
         }
@@ -106,6 +134,7 @@ return view.extend({
                 content.append(el('p', '', 'Configure /etc/config/meshmon and start meshmon.'));
                 return;
             }
+            if (mode === 'Roaming') return roaming(content, shadow, nodes);
             if (mode === 'Clients') {
                 content.append(el('h3', '', 'Connected clients'),
                     el('p', '', 'Weakest signal first. AP transmit and receive rates are PHY rates. Up to 64 stations per reporting AP.'),
@@ -155,6 +184,7 @@ return view.extend({
         async function refresh() {
             try {
                 const data = await read();
+                shadow = mode === 'Roaming' ? await readRoaming().catch(() => null) : null;
                 if (!Array.isArray(data.nodes)) throw Error();
                 nodes = data.nodes;
                 failed = false;
