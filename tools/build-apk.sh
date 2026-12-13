@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 : "${STAGING_DIR_HOST:?Set STAGING_DIR_HOST to the SDK staging_dir/host absolute path}"
 export STAGING_DIR_HOST
 bin="$STAGING_DIR_HOST/bin"
-version=0.3.0-r1
+version=0.3.1-r1
 mkdir -p dist
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
@@ -22,13 +22,14 @@ for name in mesh-agent mesh-controller luci-app-mesh mesh-sync; do
         install -Dm755 "$src/$name" "$root/usr/bin/$name"
         install -Dm755 "$src/meshmon" "$root/etc/init.d/meshmon" ;;
       mesh-sync)
-        version=0.3.0-r2
         deps="$deps ucode-mod-uci ucode-mod-ubus dropbear ubus"
         install -Dm755 "$src/mesh-sync" "$root/usr/bin/mesh-sync"
         install -Dm755 "$src/init" "$root/etc/init.d/meshsync"
         install -Dm600 "$src/main.uc" "$root/usr/share/mesh-sync/main.uc" ;;
       luci-app-mesh)
         deps="$deps mesh-controller luci-base rpcd-mod-ucode ucode-mod-uci"
+        install -Dm644 "$src/meshsync" "$root/usr/share/rpcd/ucode/meshsync"
+        install -Dm644 "$src/manage.js" "$root/www/luci-static/resources/view/network/mesh.js"
         install -Dm644 "$src/meshmon" "$root/usr/share/rpcd/ucode/meshmon"
         install -Dm644 "$src/menu.json" "$root/usr/share/luci/menu.d/$name.json"
         install -Dm644 "$src/acl.json" "$root/usr/share/rpcd/acl.d/$name.json"

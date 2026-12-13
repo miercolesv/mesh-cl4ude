@@ -17,7 +17,18 @@ case "$1" in
         else job=reconcile; interval=30; fi
         while :; do
             /usr/bin/mesh-sync "$job"
-            sleep "$interval"
+            if [ "$job" = reconcile ]; then
+                remaining=30
+                while [ "$remaining" -gt 0 ]; do
+                    if [ -f /var/run/mesh-sync/queue ]; then
+                        /usr/bin/mesh-sync web
+                    fi
+                    sleep 1
+                    remaining=$((remaining - 1))
+                done
+            else
+                sleep "$interval"
+            fi
         done ;;
     *) exec /usr/bin/ucode /usr/share/mesh-sync/main.uc "$@" ;;
 esac

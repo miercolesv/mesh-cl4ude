@@ -233,3 +233,72 @@ exec "$d/exec" receive
         self.call('publish')
         self.call('rollback')
         self.assertIn("'psk2+ccmp'", (flint / 'wireless').read_text())
+
+    def rpc(self, method, **args):
+        d = self.base / 'flint'
+        code = (SRC.parents[2] / 'luci-app-mesh/files/meshsync').read_text()
+        script = d / 'rpc.uc'
+        script.write_text(code.replace('/var/run/mesh-sync/', str(d)+'/run/')
+                          .replace('/etc/mesh-sync/', str(d)+'/data/')
+                          .replace('uci.cursor()', f"uci.cursor('{d}', '{d}/delta')")
+                          .replace('return { meshsync:', 'let api = { meshsync:') +
+                          '\nprint(sprintf("%J", api.meshsync[ARGV[0]].call({args:json(fs.stdin.read(4096))})));')
+        raw = subprocess.check_output(UC + [script, method], input=json.dumps(args), text=True)
+        for key in ['baseline-key', 'new-pass', 'guest-key']:
+            self.assertNotIn(key, raw)
+        return json.loads(raw)
+
+    def web(self, action, revision, **args):
+        data = json.dumps(dict(revision=revision, **args))
+        queued = self.rpc('submit', action=action, payload=data)
+        self.assertIn('id', queued)
+        self.assertEqual(self.rpc('submit', action=action, payload=data)['error'], 'busy')
+        self.assertEqual(self.rpc('result', id=queued['id'])['state'], 'running')
+        self.call('web')
+        return self.rpc('result', id=queued['id'])
+
+    def test_ui_rollout(self):
+        self.assertEqual(self.rpc('summary')['revision'], 0)
+        self.assertEqual(self.web('publish', 0, token='bad')['state'], 'preview-required')
+        preview = self.web('preview', 0, **self.new)
+        self.assertEqual(preview['state'], 'review')
+        self.assertTrue(preview['key_changed'])
+        self.assertEqual(len(preview['checks']), 3)
+        self.assertEqual((self.base / 'flint/wireless').read_text(), WIRELESS)
+        self.assertEqual(self.web('publish', 0, token=preview['token'])['state'], 'verified')
+        self.assertEqual(self.web('publish', 0, token=preview['token'])['state'], 'revision-changed')
+        self.assertEqual(self.web('preview', 1, ssid='Next', encryption='psk2+ccmp', key='')['key_changed'], False)
+        self.assertEqual(self.web('rollback', 1)['state'], 'verified')
+        summary = self.rpc('summary')
+        self.assertEqual([x['action'] for x in summary['history']], ['baseline','publish','rollback'])
+        self.assertEqual(summary['ssid'], 'Baseline')
+        self.assertEqual(summary['previous']['ssid'], self.new['ssid'])
+
+    def test_ui_enroll(self):
+        d = self.base / 'flint'
+        script = d / 'test.uc'
+        script.write_text(script.read_text().replace('/etc/init.d/meshmon reload', 'true'))
+        path = d / 'meshmon'
+        path.write_text(path.read_text().split("config node 'floor1'")[0] +
+                        "config node 'flint'\n option host 'local'\n")
+        self.call('preview')
+        self.call('publish')
+        data = dict(id='floor1', host='floor1', label='New AP', parent='flint', port='wan')
+        invalid = dict(data, host='other;echo')
+        self.assertEqual(self.web('probe', 1, **invalid)['state'], 'invalid-host')
+        r = self.web('probe', 1, **data)
+        self.assertEqual(r['state'], 'review')
+        self.assertNotIn('floor1', path.read_text())
+        self.assertEqual(self.web('enroll', 1, token=r['token'])['state'], 'verified')
+        self.assertIn('floor1', path.read_text())
+        self.assertEqual(self.web('probe', 1, **data)['state'], 'node-conflict')
+        self.assertIn('new-pass', (self.base / 'floor1/wireless').read_text())
+
+    def test_ui_blocks_stale_review(self):
+        self.assertEqual(self.rpc('submit', action='shell', payload='{}')['error'], 'invalid-input')
+        p = self.web('preview', 0, **self.new)
+        q = self.web('preview', 0, **self.new)
+        self.assertEqual(self.web('publish', 0, token=p['token'])['state'], 'preview-required')
+        (self.base / 'hall/offline').touch()
+        self.assertEqual(self.web('publish', 0, token=q['token'])['state'], 'targets-changed')
+        self.assertEqual(self.rpc('summary')['revision'], 0)

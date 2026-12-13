@@ -1,0 +1,63 @@
+'use strict';
+// Separate object and ACL from the read-only telemetry endpoint.
+const fs = require('fs'), uci = require('uci');
+const run = '/var/run/mesh-sync/';
+
+function read(path) {
+    let raw = fs.readfile(path);
+    return raw ? json(raw) : null;
+}
+function summary() {
+    let c = uci.cursor(), cfg = c.get_all('meshsync', 'local');
+    if (cfg?.controller != '1') return { error:'controller-only' };
+    let d = read('/etc/mesh-sync/desired.json');
+    if (!d) return { error:'initialize-first' };
+    let nodes = [], now = clock(true)[0];
+    c.foreach('meshmon', 'node', function(n) {
+        let id = n['.name'];
+        if (!match(id, /^[a-zA-Z0-9][a-zA-Z0-9_]{0,31}$/)) return;
+        let s = read(run + id + '.json');
+        push(nodes, { id, label:n.label || id, parent:n.parent, host:n.host, port:n.port,
+            enrolled:n.sync == '1' || id === cfg.id, state:s?.state || 'waiting',
+            revision:s?.revision, age:s ? now - s.at : null });
+    });
+    let history = [];
+    for (let h in (d.history || []))
+        push(history, { revision:h.revision, ssid:h.ssid, encryption:h.encryption,
+            action:h.action, timestamp:h.timestamp });
+    if (!length(history)) push(history, { revision:d.revision, ssid:d.profile.ssid,
+        encryption:d.profile.encryption, action:'baseline' });
+    return { revision:d.revision, ssid:d.profile.ssid, encryption:d.profile.encryption,
+        previous:d.previous ? { ssid:d.previous.ssid, encryption:d.previous.encryption } : null,
+        controller:cfg.id, canary:cfg.canary, nodes, history, busy:!!fs.stat(run + 'queue') };
+}
+function submit(req) {
+    let args = req.args;
+    if (index(['preview','publish','rollback','probe','enroll'], args.action) < 0 ||
+        type(args.payload) != 'string' || length(args.payload) > 2048) return { error:'invalid-input' };
+    let data;
+    try { data = json(args.payload); } catch (e) { return { error:'invalid-input' }; }
+    if (type(data) != 'object' || type(data.revision) != 'int') return { error:'invalid-input' };
+    if (uci.cursor().get('meshsync','local','controller') != '1') return { error:'controller-only' };
+    if (!fs.stat(run)) return { error:'start-meshsync' };
+    if (fs.stat(run + 'queue')) return { error:'busy' };
+    let id = trim(fs.readfile('/proc/sys/kernel/random/uuid'));
+    let body = sprintf('%J', { id, action:args.action, data, at:clock(true)[0] });
+    let path = run + 'queue.tmp';
+    if (fs.writefile(path, body) != length(body) || !fs.chmod(path, 0600) ||
+        !fs.rename(path, run + 'queue')) {
+        fs.unlink(path);
+        return { error:'queue-failed' };
+    }
+    return { id };
+}
+function result(req) {
+    let reply = read(run + 'reply');
+    if (reply && reply.id === req.args.id) return reply.result;
+    return { state:fs.stat(run + 'queue') ? 'running' : 'expired' };
+}
+return { meshsync: {
+    summary: { call:summary },
+    submit: { args:{ action:'', payload:'' }, call:submit },
+    result: { args:{ id:'' }, call:result }
+} };

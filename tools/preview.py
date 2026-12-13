@@ -1,5 +1,6 @@
 """Render the production LuCI view offline with synthetic samples."""
 import json
+import os
 from pathlib import Path
 
 root = Path(__file__).resolve().parents[1]
@@ -42,15 +43,56 @@ for first, event in zip(events[:4], events[4:]):
 nodes.sort(key=lambda n: list(labels).index(n['id']))
 out = root / 'build/demo.html'
 out.parent.mkdir(exist_ok=True)
-out.write_text("""<!doctype html><meta charset=utf-8>
+# Set LUCI_THEME to a local LuCI theme directory for a styled preview.
+theme = os.getenv('LUCI_THEME')
+styles = ''
+if theme:
+    css = Path(theme)
+    styles = '<style>' + (css / 'cascade.css').read_text() + '</style>'
+    styles += '<style media="only screen and (max-device-width: 854px)">' + (css / 'mobile.css').read_text() + '</style>'
+manage = (root / 'packages/luci-app-mesh/files/manage.js').read_text()
+dark = 'true' if theme and theme.endswith('-dark') else 'false'
+out.write_text('<!doctype html><html data-darkmode="' + dark + '">'+"""<meta charset=utf-8>
 <meta name=viewport content="width=device-width,initial-scale=1">
-<title>Mesh topology preview</title>
-<body style="max-width:1100px;margin:2% auto;font:14px system-ui">
-<p>Offline preview · Synthetic telemetry</p><script>
+<title>Mesh preview</title>""" + styles + """
+<body><div id="maincontent" class="container">
+<p>Offline preview · Synthetic readings · No changes reach a router</p>
+<button class="cbi-button" id="monitor">Mesh topology</button>
+<button class="cbi-button" id="manage">Mesh Wi-Fi</button>
+<div id="app"></div><div id="modal"></div></div><script>
 const nodes = """ + json.dumps(nodes).replace('<', r'\u003c') + """;
-const app = (function(view, rpc, poll) {
+const meta = {ssid:'Home', encryption:'psk2+ccmp',revision:2,canary:'floor1',controller:'flint',
+    previous:{ssid:'Home',encryption:'psk2'},history:[
+        {revision:1,action:'baseline',ssid:'Home',encryption:'psk2'},
+        {revision:2,action:'publish',ssid:'Home',encryption:'psk2+ccmp'}]};
+for (const n of nodes) Object.assign(n,{enrolled:n.id!=='attic',host:n.id+'.lan',
+    sync:n.id==='attic'?null:{revision:2,state:'verified',age:4}});
+const modal=document.querySelector('#modal');
+const ui={showModal(title,items){modal.replaceChildren(...items)},hideModal(){modal.replaceChildren()}};
+let pending;
+const rpc={declare:({method})=>async(...args)=>{
+    if(method==='status')return {nodes};
+    if(method==='summary')return {...meta,nodes:nodes.map(n=>({...n,...n.sync}))};
+    if(method==='submit'){
+        const [action,raw]=args,data=JSON.parse(raw);
+        if(['preview','probe'].includes(action)) {
+            pending={state:'review',token:'sample',key_changed:!!data.key,checks:[
+                {id:data.id||'floor1',state:'ready',targets:['main'],changed:['main']}]};
+        }else pending={state:'verified'};
+        return {id:'sample'};
+    }
+    return pending;
+}};
+const view={extend:x=>x}, poll={add:fn=>window.refreshMesh=fn};
+const topology=(function(view,rpc,poll){
 """ + view + """
-})({extend:x=>x}, {declare:()=>async()=>({nodes})}, {add:fn=>window.refreshMesh=fn});
-document.body.append(app.render());
+})(view,rpc,poll);
+const settings=(function(view,rpc,poll,ui){
+""" + manage + """
+})(view,rpc,poll,ui);
+const app=document.querySelector('#app');
+document.querySelector('#manage').onclick=()=>app.replaceChildren(settings.render());
+document.querySelector('#monitor').onclick=()=>app.replaceChildren(topology.render());
+document.querySelector('#monitor').click();
 </script>""")
 print(out)

@@ -1,6 +1,30 @@
 {
     "luci-app-mesh": {
         "description": "View mesh telemetry and associated stations",
-        "read": { "ubus": { "meshmon": [ "status" ] } }
+        "read": {
+            "ubus": {
+                "meshmon": [
+                    "status"
+                ]
+            }
+        }
+    },
+    "luci-app-mesh-admin": {
+        "description": "Manage mesh Wi-Fi profiles and enroll paired APs",
+        "read": {
+            "ubus": {
+                "meshsync": [
+                    "summary"
+                ]
+            }
+        },
+        "write": {
+            "ubus": {
+                "meshsync": [
+                    "submit",
+                    "result"
+                ]
+            }
+        }
     }
 }

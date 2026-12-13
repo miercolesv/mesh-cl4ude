@@ -1,4 +1,6 @@
-# Centralized SSID sync · 0.3.0
+# Centralized SSID sync · 0.3.1
+
+For an existing 0.3.0 deployment use the [LuCI upgrade guide](LUCI.md). These instructions cover first-time setup.
 
 One protected personal Wi-Fi profile can cover several existing AP interfaces on the Flint 2 and its wired APs. The controller CLI edits the SSID, security mode and passphrase. LuCI → Status → Mesh topology shows the last sync result, revision and age. Monitoring and its key stay independent.
 
@@ -14,15 +16,15 @@ Extract the development ZIP. Use trusted builds and verify SHA256SUMS. Replace t
 $Flint = "192.168.1.1"
 $Hall = "192.168.1.2"
 $Floor1 = "192.168.1.3"
-scp -O mesh-sync-0.3.0-r2.apk mesh-controller-0.3.0-r1.apk luci-app-mesh-0.3.0-r1.apk "root@${Flint}:/tmp/"
-scp -O mesh-sync-0.3.0-r2.apk "root@${Hall}:/tmp/"
-scp -O mesh-sync-0.3.0-r2.apk "root@${Floor1}:/tmp/"
+scp -O mesh-sync-0.3.1-r1.apk mesh-controller-0.3.1-r1.apk luci-app-mesh-0.3.1-r1.apk "root@${Flint}:/tmp/"
+scp -O mesh-sync-0.3.1-r1.apk "root@${Hall}:/tmp/"
+scp -O mesh-sync-0.3.1-r1.apk "root@${Floor1}:/tmp/"
 ```
 
 On the Flint run
 
 ```sh
-apk add --allow-untrusted /tmp/mesh-sync-0.3.0-r2.apk /tmp/mesh-controller-0.3.0-r1.apk /tmp/luci-app-mesh-0.3.0-r1.apk &&
+apk add --allow-untrusted /tmp/mesh-sync-0.3.1-r1.apk /tmp/mesh-controller-0.3.1-r1.apk /tmp/luci-app-mesh-0.3.1-r1.apk &&
 /etc/init.d/meshmon restart &&
 /etc/init.d/rpcd restart
 mesh-sync list
@@ -31,7 +33,7 @@ mesh-sync list
 On each Cudy run
 
 ```sh
-apk add --allow-untrusted /tmp/mesh-sync-0.3.0-r2.apk
+apk add --allow-untrusted /tmp/mesh-sync-0.3.1-r1.apk
 mesh-sync list
 ```
 

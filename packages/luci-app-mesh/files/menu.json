@@ -2,7 +2,30 @@
     "admin/status/mesh": {
         "title": "Mesh topology",
         "order": 35,
-        "action": { "type": "view", "path": "status/mesh" },
-        "depends": { "acl": [ "luci-app-mesh" ] }
+        "action": {
+            "type": "view",
+            "path": "status/mesh"
+        },
+        "depends": {
+            "acl": [
+                "luci-app-mesh"
+            ]
+        }
+    },
+    "admin/network/mesh": {
+        "title": "Mesh Wi-Fi",
+        "order": 35,
+        "action": {
+            "type": "view",
+            "path": "network/mesh"
+        },
+        "depends": {
+            "acl": [
+                "luci-app-mesh-admin"
+            ],
+            "fs": {
+                "/usr/bin/mesh-sync": "executable"
+            }
+        }
     }
 }

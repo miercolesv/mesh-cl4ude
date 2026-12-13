@@ -1,0 +1,206 @@
+'use strict';
+'require view';
+'require rpc';
+'require poll';
+'require ui';
+
+const summary = rpc.declare({ object:'meshsync', method:'summary', reject:true });
+const submit = rpc.declare({ object:'meshsync', method:'submit', params:['action','payload'], reject:true });
+const result = rpc.declare({ object:'meshsync', method:'result', params:['id'], reject:true });
+
+function el(tag, cls, text) {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text != null) n.textContent = text;
+    return n;
+}
+function section(root, name, help) {
+    const box = el('div', 'cbi-section');
+    box.append(el('h3', '', name));
+    if (help) box.append(el('p', 'cbi-section-descr', help));
+    root.append(box);
+    return box;
+}
+function field(box, id, label, value, options) {
+    const wrap = el('div', 'cbi-value'), holder = el('div', 'cbi-value-field'),
+        title = el('label', 'cbi-value-title', label);
+    const input = options ? el('select', 'cbi-input-select') : el('input', 'cbi-input-text');
+    if (options) for (const [val, name] of options) input.add(new Option(name, val));
+    input.id = 'mesh-' + id;
+    title.htmlFor = input.id;
+    input.value = value || '';
+    holder.append(input);
+    wrap.append(title, holder);
+    box.append(wrap);
+    return input;
+}
+function button(label, kind, fn) {
+    const b = el('button', 'cbi-button cbi-button-' + kind, label);
+    b.type = 'button';
+    b.onclick = fn;
+    return b;
+}
+function grid(headers, rows) {
+    const t = el('table', 'table cbi-section-table');
+    const head = t.createTHead().insertRow();
+    head.className = 'tr table-titles';
+    for (const label of headers) head.append(el('th', 'th', label));
+    const body = t.createTBody();
+    for (const row of rows) {
+        const tr = body.insertRow();
+        tr.className = 'tr cbi-section-table-row';
+        row.forEach((v, i) => {
+            const td = tr.insertCell();
+            td.className = 'td';
+            td.dataset.title = headers[i];
+            td.textContent = v ?? '—';
+        });
+    }
+    return t;
+}
+
+return view.extend({
+    handleSaveApply:null, handleSave:null, handleReset:null,
+    render() {
+        const root = el('div'), content = el('div'), message = el('div');
+        root.append(el('h2', '', 'Mesh Wi-Fi'), message, content);
+        let model, status, busy = false;
+        function notify(text, error) {
+            message.replaceChildren(el('p', error ? 'alert-message error' : 'alert-message notice', text));
+        }
+        function report(data) {
+            status.replaceChildren(grid(['Access point', 'Role', 'Revision', 'Last result', 'Age'],
+                data.nodes.map(n => [n.label, n.id === data.controller ? 'Controller' :
+                    n.id === data.canary ? 'First AP' : n.enrolled ? 'Managed' : 'Monitoring only',
+                    n.revision, n.state, n.age == null ? null : n.age + 's'])));
+        }
+        async function refresh(force) {
+            try {
+                const data = await summary();
+                if (data.error) throw Error(data.error);
+                if (force || !model) {
+                    model = data;
+                    draw();
+                } else if (model.revision !== data.revision && !busy) {
+                    notify('Revision changed. Reload this page before submitting edits.', true);
+                }
+                report(data);
+            } catch (e) { notify('Cannot read the controller. Check mesh-sync initialization and permissions.', true); }
+        }
+        async function run(action, data) {
+            if (busy) return;
+            busy = true;
+            const buttons = content.querySelectorAll('button');
+            buttons.forEach(b => b.disabled = true);
+            notify('Waiting for the controller…');
+            try {
+                const request = submit(action, JSON.stringify({ ...data, revision:model.revision }));
+                delete data.key;
+                const response = await request;
+                if (!response.id) throw Error(response.error || 'Request rejected');
+                for (let i = 0; i < 300; i++) {
+                    await new Promise(resolve => setTimeout(resolve, 1000));
+                    const r = await result(response.id);
+                    if (r.state === 'running') continue;
+                    if (r.state === 'review') {
+                        notify('Review the selected interfaces before continuing.');
+                        review(action, data, r);
+                    } else if (['verified','incomplete'].includes(r.state)) {
+                        await refresh(true);
+                        notify(r.state === 'verified' ? 'All participating APs verified.' :
+                            'Rollout incomplete. Check the AP results below. Offline nodes retry automatically.', r.state !== 'verified');
+                    } else {
+                        const failed = (r.checks || []).filter(c => c.state !== 'ready').map(c => c.id + ' ' + c.state);
+                        throw Error([r.state, ...failed].join(' · '));
+                    }
+                    return;
+                }
+                throw Error('Timed out. Check status before retrying.');
+            } catch (e) { notify('Controller response — ' + e.message, true); }
+            finally {
+                busy = false;
+                buttons.forEach(b => b.disabled = false);
+            }
+        }
+        function confirm(title, text, table, action, data) {
+            const actions = el('div', 'right');
+            actions.append(button('Cancel', 'neutral', () => ui.hideModal()), ' ',
+                button(title, action === 'rollback' ? 'negative' : 'apply', () => {
+                    ui.hideModal();
+                    run(action, data);
+                }));
+            ui.showModal(title, [el('p', '', text), table, actions]);
+        }
+        function review(action, data, r) {
+            const pair = action === 'probe';
+            confirm(pair ? 'Enroll AP' : 'Apply', pair ?
+                'Enroll ' + data.id + ' at ' + data.host + ' and sync the current profile to the listed interfaces?' :
+                'Publish “' + data.ssid + '” (' + data.encryption + '). ' +
+                (r.key_changed ? 'The password will change. ' : 'The password stays the same. ') +
+                'Changed radios may disconnect clients. Offline APs catch up later.',
+                grid(['AP', 'Result', 'Targets', 'Changes'], r.checks.map(c =>
+                    [c.id, c.state, c.targets.join(', ') || '—', pair || c.state === 'offline' ? 'On sync' : c.changed.join(', ') || 'None'])),
+                pair ? 'enroll' : 'publish', { token:r.token });
+        }
+        function draw() {
+            content.replaceChildren();
+            const p = section(content, 'Shared profile · Revision ' + model.revision,
+                'Only the selected AP interfaces are managed. Use a wired connection when applying changes.');
+            const ssid = field(p, 'ssid', 'SSID', model.ssid);
+            const mode = field(p, 'security', 'Encryption', model.encryption, [
+                ['psk2','WPA2-PSK'], ['psk2+ccmp','WPA2-PSK (CCMP)'], ['sae-mixed','WPA2/WPA3'], ['sae','WPA3-SAE']]);
+            const key = field(p, 'key', 'New password');
+            key.type = 'password';
+            key.autocomplete = 'new-password';
+            key.placeholder = 'Leave blank to keep current';
+            const check = field(p, 'repeat', 'Confirm password');
+            check.type = 'password';
+            check.autocomplete = 'new-password';
+            const controls = el('div', 'cbi-page-actions');
+            controls.append(button('Preview', 'action', () => {
+                if (!ssid.value || new TextEncoder().encode(ssid.value).length > 32)
+                    return notify('Enter an SSID of 1–32 bytes.', true);
+                if (key.value !== check.value) return notify('Passwords do not match.', true);
+                if (key.value && !/^[ -~]{8,63}$/.test(key.value))
+                    return notify('Use 8–63 printable ASCII characters.', true);
+                const data = { ssid:ssid.value, encryption:mode.value, key:key.value };
+                key.value = check.value = '';
+                run('preview', data);
+            }));
+            if (model.previous) controls.append(' ', button('Rollback', 'negative', () =>
+                confirm('Rollback', 'Restore the previous shared profile as a new revision? This can interrupt Wi-Fi.',
+                    el('p', '', model.previous.ssid + ' · ' + model.previous.encryption), 'rollback', {})));
+            p.append(controls);
+            const live = section(content, 'Synchronization');
+            status = el('div');
+            live.append(status);
+            const history = section(content, 'Revision history', 'Last 20 desired revisions. The immediately preceding profile can be restored.');
+            history.append(grid(['Revision', 'Action', 'SSID', 'Encryption', 'Time'],
+                model.history.slice().reverse().map(h => [h.revision, h.action, h.ssid, h.encryption,
+                    h.timestamp ? new Date(h.timestamp * 1000).toLocaleString() : null])));
+            const pair = section(content, 'Enroll an access point',
+                'Choose a monitored AP or enter a new paired AP. Install the agent and receiver, verify SSH host keys and select local Wi-Fi targets first.');
+            const options = model.nodes.filter(n => !n.enrolled);
+            const pick = field(pair, 'candidate', 'Access point', '', [['','New paired AP'], ...options.map(n => [n.id,n.label])]);
+            const id = field(pair, 'id', 'Node ID'), host = field(pair, 'host', 'Hostname or IPv4'),
+                label = field(pair, 'label', 'Display name'),
+                parent = field(pair, 'parent', 'Wired parent', model.controller, model.nodes.map(n => [n.id,n.label])),
+                port = field(pair, 'port', 'AP uplink port');
+            pick.onchange = () => {
+                const n = options.find(n => n.id === pick.value);
+                for (const [k, input] of Object.entries({id, host, label, parent, port})) {
+                    input.value = n?.[k] || (k === 'parent' ? model.controller : '');
+                    input.disabled = !!n;
+                }
+            };
+            const enroll = el('div', 'cbi-page-actions');
+            enroll.append(button('Check AP', 'action', () => run('probe', {
+                id:id.value, host:host.value, label:label.value, parent:parent.value, port:port.value
+            })));
+            pair.append(enroll);
+        }
+        poll.add(() => refresh(false), 5);
+        refresh(true);
+        return root;
+    }
+});

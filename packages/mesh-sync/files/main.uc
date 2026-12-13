@@ -3,7 +3,8 @@
 const fs = require('fs'), uci = require('uci');
 const root = '/etc/mesh-sync/', run = '/var/run/mesh-sync/';
 const wireless = '/etc/config/wireless';
-const cmd = ARGV[0], cfg = uci.cursor().get_all('meshsync', 'local');
+let cmd = ARGV[0], job = null;
+const cfg = uci.cursor().get_all('meshsync', 'local');
 const boot = trim(fs.readfile('/proc/sys/kernel/random/boot_id') || '');
 const idRE = /^[a-zA-Z0-9][a-zA-Z0-9_]{0,31}$/;
 const fields = ['ssid', 'encryption', 'key'];
@@ -259,6 +260,122 @@ function rollout(d, list) {
     }
     return { state:complete ? 'verified' : 'incomplete', revision:d.revision };
 }
+// History contains public profile metadata only. Retain one private rollback profile.
+function advance(d, next, action) {
+    let history = d.history || [];
+    if (!length(history))
+        push(history, { revision:d.revision, ssid:d.profile.ssid,
+            encryption:d.profile.encryption, action:'baseline' });
+    push(history, { revision:d.revision + 1, ssid:next.ssid,
+        encryption:next.encryption, action, timestamp:time() });
+    if (length(history) > 20) shift(history);
+    let updated = { epoch:d.epoch, revision:d.revision + 1,
+        previous:d.profile, profile:next, history };
+    save(desired, updated);
+    fs.unlink(run + 'preview');
+    fs.unlink(run + 'review');
+    return updated;
+}
+
+function checkPeer(peer, d, p) {
+    let r = request(peer, { v:1, op:'preview', epoch:d.epoch,
+        revision:d.revision + 1, profile:p });
+    for (let k in ['targets','changed']) {
+        if (r[k] == null) r[k] = [];
+        ensure(type(r[k]) == 'array' && length(r[k]) <= 64, 'invalid-reply');
+        for (let section in r[k]) ensure(valid(section, /^[a-zA-Z0-9_]+$/), 'invalid-reply');
+    }
+    return { id:peer.id, state:r.state, targets:r.targets, changed:r.changed };
+}
+
+// Enrollment never provisions shell access. The receiver must already trust
+// the restricted sync key and the controller must know the SSH host key.
+function candidate(data, d) {
+    let c = uci.cursor(), id = data.id, host = data.host;
+    ensure(d.revision && valid(id, idRE) && id !== cfg.id, 'invalid-node');
+    ensure(valid(host, /^[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}$/) && host !== 'local', 'invalid-host');
+    ensure(valid(data.parent, idRE) && data.parent !== id &&
+        c.get('meshmon', data.parent) == 'node', 'invalid-parent');
+    ensure(type(data.label) == 'string' && length(data.label) <= 80 &&
+        !match(data.label, /[[:cntrl:]]/), 'invalid-label');
+    ensure(data.port === '' || valid(data.port, /^[a-zA-Z0-9_.-]{1,15}$/), 'invalid-port');
+    let existing = c.get_all('meshmon', id);
+    ensure(!existing || (existing['.type'] == 'node' && existing.host === host &&
+        existing.sync != '1'), 'node-conflict');
+    let duplicate = false;
+    c.foreach('meshmon', 'node', function(n) {
+        if (n.host === host && n['.name'] !== id) duplicate = true;
+    });
+    ensure(!duplicate, 'duplicate-host');
+    return { id, host, parent:data.parent, label:data.label || id, port:data.port };
+}
+
+function web(d, list) {
+    let a = job.action, data = job.data;
+    ensure(data.revision === d.revision, 'revision-changed');
+    if (a == 'rollback') {
+        ensure(d.previous, 'no-previous-profile');
+        d = advance(d, d.previous, 'rollback');
+        save(draft, d.profile);
+        return rollout(d, list);
+    }
+    let file = run + 'review';
+    if (a == 'preview' || a == 'probe') {
+        fs.unlink(file);
+        let p = d.profile, peer = null, checks = [];
+        if (a == 'probe') {
+            peer = candidate(data, d);
+            // Never disclose the shared credential before explicit enrollment.
+            let r = checkPeer(peer, d, { ssid:'mesh-check', encryption:'psk2', key:'probe-only' });
+            ensure(r.state == 'ready' && length(r.targets), 'check-pairing');
+            push(checks, { id:peer.id, state:r.state, targets:r.targets, changed:[] });
+        } else {
+            ensure(type(data.key) == 'string', 'invalid-passphrase');
+            p = profile({ ssid:data.ssid, encryption:data.encryption,
+                key:data.key === '' ? d.profile.key : data.key });
+            for (let item in list) {
+                let r = checkPeer(item, d, p);
+                push(checks, r);
+                if (r.state != 'ready' && !(r.state == 'offline' &&
+                    item.id !== cfg.canary && item.host !== 'local'))
+                    return { state:'preview-blocked', checks };
+            }
+        }
+        let token = uuid();
+        save(file, { token, until:now()+300, revision:d.revision, list, peer, profile:p, checks });
+        return { state:'review', token, checks, key_changed:p.key !== d.profile.key };
+    }
+    let review = read(file);
+    ensure(review && review.token === data.token && now() < review.until &&
+        review.revision === d.revision && encode(review.list) === encode(list), 'preview-required');
+    if (a == 'enroll') {
+        let peer = candidate(review.peer, d);
+        let r = checkPeer(peer, d, { ssid:'mesh-check', encryption:'psk2', key:'probe-only' });
+        ensure(r.state == 'ready' && encode(r.targets) === encode(review.checks[0].targets),
+            'targets-changed');
+        let c = uci.cursor();
+        ensure(!length(keys(c.changes('meshmon') || {})), 'pending-config');
+        if (!c.get('meshmon', peer.id)) {
+            ensure(c.set('meshmon', peer.id, 'node'), 'create-node');
+            for (let k in ['host','label','parent','port'])
+                if (length(peer[k])) ensure(c.set('meshmon', peer.id, k, peer[k]), 'configure-node');
+        }
+        ensure(c.set('meshmon', peer.id, 'sync', '1') && c.commit('meshmon'), 'enroll-failed');
+        fs.unlink(file);
+        ensure(system('/etc/init.d/meshmon reload >/dev/null', 10000) == 0, 'reload-monitor');
+        return rollout(d, peers());
+    }
+    ensure(a == 'publish' && !review.peer, 'preview-required');
+    // Recheck target identities before the first write.
+    for (let i = 0; i < length(list); i++) {
+        let r = checkPeer(list[i], d, review.profile);
+        ensure(encode(r) === encode(review.checks[i]), 'targets-changed');
+    }
+    d = advance(d, review.profile, 'publish');
+    save(draft, d.profile);
+    return rollout(d, list);
+}
+
 function controller() {
     ensure(cfg.controller == '1', 'controller-only');
     acquire('controller');
@@ -286,6 +403,7 @@ function controller() {
     if (cmd == 'reconcile' && !d?.revision) return { state:'idle' };
     ensure(d, 'initialize-first');
     let list = peers();
+    if (job) return web(d, list);
     if (cmd == 'status') {
         for (let peer in list) {
             let item = read(run + peer.id + '.json');
@@ -310,13 +428,10 @@ function controller() {
             return { state:'review', revision:proposal.revision };
         }
         ensure(encode(read(run + 'preview')) === encode(proposal), 'preview-required');
-        d = { epoch:d.epoch, revision:proposal.revision, previous:d.profile, profile:p };
-        save(desired, d);
-        fs.unlink(run + 'preview');
+        d = advance(d, p, 'publish');
     } else if (cmd == 'rollback') {
         ensure(d.previous, 'no-previous-profile');
-        d = { epoch:d.epoch, revision:d.revision + 1, previous:d.profile, profile:d.previous };
-        save(desired, d);
+        d = advance(d, d.previous, 'rollback');
         save(draft, d.profile);
         fs.unlink(run + 'preview');
     } else ensure(cmd == 'reconcile', 'invalid-command');
@@ -324,6 +439,21 @@ function controller() {
 }
 
 try {
+    if (cmd == 'web') {
+        job = read(run + 'queue');
+        if (!job) exit(0);
+        let result;
+        try {
+            ensure(now() - job.at < 120, 'job-expired');
+            result = controller();
+        } catch (e) {
+            if (reason == 'busy') exit(0);
+            result = { state:reason };
+        }
+        save(run + 'reply', { id:job.id, result });
+        fs.unlink(run + 'queue');
+        exit(0);
+    }
     if (cmd == 'list') {
         uci.cursor().foreach('wireless', 'wifi-iface', function(s) {
             if (s.mode == 'ap') print(encode({ section:s['.name'], anonymous:s['.anonymous'],
