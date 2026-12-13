@@ -1,0 +1,23 @@
+#!/bin/sh /etc/rc.common
+START=18
+USE_PROCD=1
+
+start_service() {
+    [ -f /etc/config/meshsync ] || return 0
+    /usr/bin/mesh-sync guard
+    procd_open_instance watchdog
+    procd_set_param command /usr/bin/mesh-sync guard-loop
+    procd_set_param respawn
+    procd_close_instance
+    if [ "$(uci -q get meshsync.local.controller)" = 1 ]; then
+        procd_open_instance controller
+        procd_set_param command /usr/bin/mesh-sync sync-loop
+        procd_set_param env HOME=/root
+        procd_set_param respawn
+        procd_close_instance
+    fi
+}
+
+stop_service() {
+    /usr/bin/mesh-sync abort
+}

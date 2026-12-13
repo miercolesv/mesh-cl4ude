@@ -142,6 +142,8 @@ return view.extend({
                 const link = (n.links || []).find(l => l.dev === n.port);
                 const path = n.parent ? n.parent + ' → ' + (n.port || 'port unset') + (n.inferred ? ' (inferred)' : '') + ' · ' + speed(link) : 'Root';
                 row(card, (invalid ? 'Check parent · ' : '') + path, value(n.age, 's ago'));
+                if (n.sync) row(card, 'SSID revision ' + n.sync.revision,
+                    n.sync.state + ' · ' + n.sync.age + 's ago');
                 for (const r of n.radios || [])
                     row(card, r.frequency_mhz + ' MHz', value(r.associated, r.associated === 1 ? ' client' : ' clients') + ' · ' + utilization(r.busy_pct));
                 alerts(n, card);

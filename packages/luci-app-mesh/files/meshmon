@@ -34,6 +34,14 @@ function status() {
         let n = { id, label:cfg.label || id, parent:cfg.parent || null,
             port:cfg.port || null, state:'waiting', age:null };
         push(nodes, n);
+        if (cfg.sync == '1' || cfg.host === 'local') {
+            try {
+                let info = json(fs.readfile('/var/run/mesh-sync/' + id + '.json'));
+                if (type(info.revision) == 'int' && type(info.at) == 'int' &&
+                    type(info.state) == 'string' && match(info.state, /^[a-z-]+$/))
+                    n.sync = { revision:info.revision, state:info.state, age:now - info.at };
+            } catch (e) {}
+        }
         try {
             let s = json(fs.readfile('/var/run/meshmon/' + id + '.json'));
             if (type(s.seen) != 'int' || s.seen > now) return;

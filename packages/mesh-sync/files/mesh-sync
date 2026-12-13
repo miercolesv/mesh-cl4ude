@@ -1,0 +1,23 @@
+#!/bin/sh
+umask 077
+mkdir -p /etc/mesh-sync /var/run/mesh-sync || exit 1
+chmod 700 /etc/mesh-sync /var/run/mesh-sync || exit 1
+case "$1" in
+    edit)
+        printf 'SSID (blank keeps draft) > '
+        IFS= read -r ssid || exit 1
+        printf 'Security psk2 / sae-mixed / sae (blank keeps draft) > '
+        IFS= read -r mode || exit 1
+        printf 'Passphrase (hidden, blank keeps draft) > '
+        IFS= read -rs pass || exit 1
+        printf '\n'
+        printf '%s\n%s\n%s\n' "$ssid" "$mode" "$pass" | /usr/bin/mesh-sync save-draft ;;
+    guard-loop|sync-loop)
+        if [ "$1" = guard-loop ]; then job=guard; interval=3
+        else job=reconcile; interval=30; fi
+        while :; do
+            /usr/bin/mesh-sync "$job"
+            sleep "$interval"
+        done ;;
+    *) exec /usr/bin/ucode /usr/share/mesh-sync/main.uc "$@" ;;
+esac

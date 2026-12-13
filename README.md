@@ -1,10 +1,10 @@
 # mesh-code
 
-Read-only Wi-Fi and Ethernet observation for vanilla OpenWrt 25.12.6. This is the first working slice of the [mesh-system plan](https://github.com/miercolesv/mesh-system/blob/main/docs/MASTER_IMPLEMENTATION_PLAN.md).
+Wi-Fi and Ethernet monitoring with optional SSID synchronization for vanilla OpenWrt 25.12.6. This is the first working slice of the [mesh-system plan](https://github.com/miercolesv/mesh-system/blob/main/docs/MASTER_IMPLEMENTATION_PLAN.md).
 
 **[Set up live monitoring on the Flint 2](docs/LIVE.md)** to see the wired topology, reporting state, negotiated rates, stations and channel utilization under LuCI → Status → Mesh topology. The controller maintains an SSH stream to each remote agent. The local agent runs directly. Monitoring leaves Wi-Fi, bridges and usteer unchanged.
 
-[Upgrade to 0.2.1](docs/LIVE.md#upgrade-from-020) on the controller for corrected station rates, per-radio utilization, weak signal alerts and uplink speed warnings. Existing 0.2.0 agents remain compatible.
+**[Enable centralized SSID sync in 0.3.0](docs/SYNC.md)** to publish one profile from the Flint, check a first AP, recover unconfirmed changes and catch up after reconnect. Existing monitoring keys remain read-only. You explicitly select targets and provision a separate restricted sync key. Use a wired management session for changes.
 
 ## Try it without hardware
 
@@ -44,6 +44,7 @@ ucode packages/mesh-controller/files/mesh-controller < captures/hall.local.jsonl
 
 | Component | Current behavior |
 | --- | --- |
+| [mesh-sync](packages/mesh-sync/files/main.uc) | Optional controller and AP receiver. Preview, publish, verify, reconcile and roll back a shared SSID profile. |
 | [mesh-agent](packages/mesh-agent/files/mesh-agent) | One v1 snapshot or a continuous stream. Reads system board, hostapd status and clients, nl80211 survey, and Ethernet sysfs. |
 | [mesh-controller](packages/mesh-controller/files/mesh-controller) | Validates v1 input in replay or supervised live mode. Keeps recent telemetry in RAM. |
 | [luci-app-mesh](packages/luci-app-mesh/files/mesh.js) | Read-only rpcd method and polling LuCI dashboard. |
@@ -68,3 +69,5 @@ ucode packages/mesh-controller/files/mesh-controller < tests/fixtures/home.jsonl
 Tests require Python 3.9+ and ucode with fs. Set `UCODE` to an alternate executable and `UCLIB` to a directory of native modules when testing a local build. The suite supplies mock ubus, nl80211, sysfs and SSH. It never contacts a real AP.
 
 See the [snapshot contract](docs/SNAPSHOT.md) for units, rejection rules and limits. Next steps are checking real board capabilities, comparing driver counters with hostapd data and measuring resource use. Automatic adoption, configuration synchronization and active steering are future work.
+
+The sync integration suite requires ucode-mod-uci. It runs the production transaction code against temporary UCI files, with simulated SSH, hostapd and netifd. Check for skipped tests on host builds without libuci.

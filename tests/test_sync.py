@@ -1,0 +1,213 @@
+"""Integration with real ucode-mod-uci and isolated wireless files.
+
+Only remote transport, clock delays and netifd/hostapd are simulated.
+"""
+import json
+import os
+from pathlib import Path
+import shlex
+import subprocess
+import tempfile
+import unittest
+
+SRC = Path(__file__).resolve().parents[1] / 'packages/mesh-sync/files/main.uc'
+UC = [os.getenv('UCODE', 'ucode')]
+if os.getenv('UCLIB'):
+    UC += ['-L', os.environ['UCLIB'] + '/*.so']
+
+WIRELESS = """config wifi-device 'radio0'
+ option channel '11'
+config wifi-iface 'main'
+ option mode 'ap'
+ option network 'lan'
+ option device 'radio0'
+ option ssid 'Baseline'
+ option encryption 'psk2'
+ option key 'baseline-key'
+config wifi-iface 'guest'
+ option mode 'ap'
+ option network 'guest'
+ option device 'radio0'
+ option ssid 'Guest'
+ option encryption 'psk2'
+ option key 'guest-key'
+"""
+
+
+def has_uci():
+    return subprocess.run(UC + ['-e', 'require("uci");'], capture_output=True).returncode == 0
+
+
+@unittest.skipUnless(has_uci(), 'requires OpenWrt ucode-mod-uci')
+class Sync(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name)
+        for node in ('flint', 'hall', 'floor1'):
+            d = self.base / node
+            d.mkdir()
+            for sub in ('data', 'run', 'delta'):
+                (d / sub).mkdir()
+            (d / 'wireless').write_text(WIRELESS)
+            (d / 'meshsync').write_text(f"""config sync 'local'
+ option id '{node}'
+ list target 'main'
+ option controller '{int(node == "flint")}'
+ option canary 'hall'
+""")
+            (d / 'meshmon').write_text(''.join(
+                f"config node '{n}'\n option host '{n}'\n option sync '1'\n"
+                for n in ('hall', 'floor1')))
+            (d / 'ubus.uc').write_text("""
+return { connect: () => ({ call: function(obj, method, args) {
+    if (method == 'status') return { radio0:{ up:true,
+        interfaces:[{section:'main', ifname:'phy0-ap0'}] } };
+    let ssid = require('uci').cursor('DIR', 'DIR/delta').get('wireless','main','ssid');
+    return { status:'ENABLED', bssid:'02:00:00:00:00:01', ssid };
+} }) };
+""".replace('DIR', str(d)))
+            code = (SRC.read_text().replace('/etc/mesh-sync/', str(d) + '/data/')
+                    .replace('/var/run/mesh-sync/', str(d) + '/run/')
+                    .replace('/etc/config/wireless', str(d / 'wireless'))
+                    .replace("uci.cursor()", f"uci.cursor('{d}', '{d}/delta')")
+                    .replace("'/usr/bin/mesh-sync receive'", f"'{d}/exec receive'")
+                    .replace('/usr/bin/dbclient', str(self.base / 'transport'))
+                    .replace('/bin/ubus call network reload >/dev/null', f'echo reload >> {d}/reloads')
+                    .replace('sleep(4000)', 'sleep(1)'))
+            (d / 'test.uc').write_text(code)
+            args = [UC[0], '-L', str(d / '*.uc'), *UC[1:], str(d / 'test.uc')]
+            (d / 'exec').write_text('#!/bin/sh\nexec ' + shlex.join(args) + ' "$@"\n')
+            (d / 'exec').chmod(0o700)
+            self.call('guard', node=node)
+        peer = self.base / 'transport'
+        peer.write_text("""#!/bin/sh
+for arg in "$@"; do
+ case "$arg" in root@*) d="$(dirname "$0")/${arg#root@}" ;; esac
+done
+[ ! -f "$d/offline" ] || exit 1
+exec "$d/exec" receive
+""")
+        peer.chmod(0o700)
+        self.call('init', 'main')
+        self.draft = self.base / 'flint/data/draft.json'
+        self.new = dict(ssid="Home's 5G", encryption='sae-mixed', key='new-pass $!?')
+        self.draft.write_text(json.dumps(self.new))
+
+    def call(self, *args, node='flint', msg=None, ok=True):
+        result = subprocess.run([self.base / node / 'exec', *args], text=True,
+                                input=json.dumps(msg), capture_output=True, timeout=10)
+        output = result.stdout + result.stderr
+        self.assertNotIn('new-pass', output)
+        self.assertNotIn('baseline-key', output)
+        self.assertEqual(result.returncode == 0, ok, output)
+        return output
+
+    def test_rollout_and_reconnect(self):
+        off = self.base / 'floor1/offline'
+        off.touch()
+        self.call('preview')
+        self.assertIn('offline', self.call('publish', ok=False))
+        self.assertEqual((self.base / 'floor1/wireless').read_text(), WIRELESS)
+        off.unlink()
+        self.call('reconcile')
+        self.call('reconcile')
+        for node in ('flint', 'hall', 'floor1'):
+            d = self.base / node
+            self.assertEqual((d / 'reloads').read_text().count('reload'), 1)
+            self.assertIn('guest-key', (d / 'wireless').read_text())
+            self.assertIn('new-pass', (d / 'wireless').read_text())
+        self.call('rollback')
+        for node in ('flint', 'hall', 'floor1'):
+            self.assertIn('baseline-key', (self.base / node / 'wireless').read_text())
+
+    def test_canary_and_preview(self):
+        self.call('publish', ok=False)
+        self.call('preview')
+        off = self.base / 'hall/offline'
+        off.touch()
+        self.call('publish', ok=False)
+        self.assertEqual((self.base / 'flint/wireless').read_text(), WIRELESS)
+        self.assertEqual((self.base / 'floor1/wireless').read_text(), WIRELESS)
+        off.unlink()
+        self.call('reconcile')
+
+    def request(self, **kw):
+        q = dict(v=1, op='apply', profile=self.new, epoch='a'*36, revision=1, node='hall')
+        q.update(kw)
+        return json.loads(self.call('receive', node='hall', msg=q))
+
+    def test_timeout_and_reboot(self):
+        for rev in (1, 2):
+            self.assertEqual(self.request(revision=rev)['state'], 'applied')
+            path = self.base / 'hall/data/agent.json'
+            data = json.loads(path.read_text())
+            if rev == 1:
+                data['pending']['until'] = 0
+            else:
+                data['pending']['boot'] = 'another-boot'
+            path.write_text(json.dumps(data))
+            self.call('guard', node='hall')
+            self.assertEqual((self.base / 'hall/wireless').read_text(), WIRELESS)
+            self.assertEqual(self.request(revision=rev)['state'], 'rolled-back')
+
+    def test_no_confirmation(self):
+        (self.base / 'hall/ubus.uc').write_text('return {connect:()=>({call:()=>({})})};')
+        self.call('preview')
+        self.assertIn('starting', self.call('publish', ok=False))
+        self.assertEqual((self.base / 'floor1/wireless').read_text(), WIRELESS)
+        self.call('abort', node='hall')
+        self.assertEqual((self.base / 'hall/wireless').read_text(), WIRELESS)
+
+    def test_reject_invalid(self):
+        for change in (dict(ssid='x'*33), dict(key='short'), dict(encryption='none')):
+            self.assertNotEqual(self.request(profile=dict(self.new, **change))['state'], 'applied')
+        self.assertEqual(self.request(node='floor1')['state'], 'invalid-request')
+        self.assertEqual((self.base / 'hall/wireless').read_text(), WIRELESS)
+
+    def test_watchdog_and_revision_guards(self):
+        (self.base / 'hall/run/guard').unlink()
+        self.assertEqual(self.request()['state'], 'watchdog-required')
+        self.call('guard', node='hall')
+        applied = self.request(revision=2)
+        self.assertEqual(applied['state'], 'applied')
+        self.assertEqual(self.request(op='confirm', revision=2, token='bad')['state'], 'invalid-confirm')
+        self.assertEqual(self.request(op='confirm', revision=2, token=applied['token'])['state'], 'verified')
+        self.assertEqual(self.request()['state'], 'older-revision')
+        self.assertEqual(self.request(revision=2, epoch='b'*36)['state'], 'epoch-conflict')
+        self.assertEqual(self.request(revision=2, profile=dict(self.new, ssid='Other'))['state'],
+                         'revision-conflict')
+        path = self.base / 'hall/wireless'
+        path.write_text(path.read_text().replace('new-pass', 'localkey'))
+        self.assertEqual(self.request(revision=2)['state'], 'local-drift')
+
+    def test_newest_only_and_multiple_targets(self):
+        d = self.base / 'floor1'
+        (d / 'offline').touch()
+        (d / 'wireless').write_text(WIRELESS + WIRELESS.split("config wifi-iface 'guest'")[0]
+                                     .split(" option channel '11'\n")[1].replace("'main'", "'second'"))
+        with (d / 'meshsync').open('a') as f:
+            f.write(" list target 'second'\n")
+        mock = d / 'ubus.uc'
+        mock.write_text(mock.read_text().replace("ifname:'phy0-ap0'}]",
+                                                 "ifname:'phy0-ap0'},{section:'second',ifname:'phy1-ap0'}]"))
+        self.call('preview')
+        self.call('publish', ok=False)
+        self.call('preview')
+        self.draft.write_text(json.dumps(dict(self.new, key='later-key')))
+        self.assertIn('preview-required', self.call('publish', ok=False))
+        self.call('preview')
+        self.call('publish', ok=False)
+        (d / 'offline').unlink()
+        (self.base / 'hall/offline').touch()
+        self.call('reconcile', ok=False)
+        self.assertEqual((d / 'wireless').read_text().count('later-key'), 2)
+        self.assertEqual((d / 'reloads').read_text().count('reload'), 1)
+
+    def test_edit_and_list(self):
+        result = subprocess.run([self.base / 'flint/exec', 'save-draft'], text=True,
+                                input='Example\n\n\n', capture_output=True, check=True)
+        self.assertNotIn('new-pass', result.stdout)
+        self.assertEqual(json.loads(self.draft.read_text()), dict(self.new, ssid='Example'))
+        self.assertIn('Baseline', self.call('list'))
+        self.assertEqual((self.base / 'flint/wireless').read_text(), WIRELESS)

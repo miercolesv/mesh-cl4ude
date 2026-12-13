@@ -5,11 +5,11 @@ cd "$(dirname "$0")/.."
 : "${STAGING_DIR_HOST:?Set STAGING_DIR_HOST to the SDK staging_dir/host absolute path}"
 export STAGING_DIR_HOST
 bin="$STAGING_DIR_HOST/bin"
-version=0.2.1-r1
+version=0.3.0-r1
 mkdir -p dist
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-for name in mesh-agent mesh-controller luci-app-mesh; do
+for name in mesh-agent mesh-controller luci-app-mesh mesh-sync; do
     root="$tmp/$name"
     deps='ucode ucode-mod-fs'
     src="packages/$name/files"
@@ -21,6 +21,11 @@ for name in mesh-agent mesh-controller luci-app-mesh; do
         deps="$deps dropbear"
         install -Dm755 "$src/$name" "$root/usr/bin/$name"
         install -Dm755 "$src/meshmon" "$root/etc/init.d/meshmon" ;;
+      mesh-sync)
+        deps="$deps ucode-mod-uci ucode-mod-ubus dropbear ubus"
+        install -Dm755 "$src/mesh-sync" "$root/usr/bin/mesh-sync"
+        install -Dm755 "$src/init" "$root/etc/init.d/meshsync"
+        install -Dm600 "$src/main.uc" "$root/usr/share/mesh-sync/main.uc" ;;
       luci-app-mesh)
         deps="$deps mesh-controller luci-base rpcd-mod-ucode ucode-mod-uci"
         install -Dm644 "$src/meshmon" "$root/usr/share/rpcd/ucode/meshmon"
@@ -31,7 +36,7 @@ for name in mesh-agent mesh-controller luci-app-mesh; do
     # fakeroot records package ownership without modifying the source tree.
     "$bin/fakeroot" sh -ec '
         "$2/apk" mkpkg --info "name:$3" --info "version:$4" \
-          --info "arch:noarch" --info "description:Read-only OpenWrt mesh observer ($3)" \
+          --info "arch:noarch" --info "description:OpenWrt mesh system ($3)" \
           --info "depends:$5" --files "$1" --output "$6"
     ' sh "$root" "$bin" "$name" "$version" "$deps" "$tmp/$name.apk"
     out="dist/$name-$version.apk"
