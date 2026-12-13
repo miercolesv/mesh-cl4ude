@@ -1,0 +1,110 @@
+#!/usr/bin/ucode
+'use strict';
+// Snapshot only. Never copy entire ubus replies into telemetry.
+const fs = require('fs');
+const node = ARGV[0];
+if (length(ARGV) != 1 || !match(node, /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$/)) {
+    warn('usage: mesh-agent NODE_ID\n');
+    exit(2);
+}
+const boot = trim(fs.readfile('/proc/sys/kernel/random/boot_id') || '');
+if (!length(boot)) {
+    warn('boot ID unavailable\n');
+    exit(1);
+}
+const now = clock(true);
+const data = { board: null, release: null, links: [], bss: [], warnings: [] };
+let bus, nl;
+try { bus = require('ubus').connect(); } catch (e) {}
+try { nl = require('nl80211'); } catch (e) {}
+if (!nl) push(data.warnings, 'no-nl80211');
+
+function get(obj, method) {
+    try { return bus.call(obj, method, {}); } catch (e) { return null; }
+}
+
+function read(path) {
+    return trim(fs.readfile(path) || '');
+}
+
+function survey(dev, freq) {
+    if (!nl || !freq) return null;
+    try {
+        const c = nl.const;
+        const rows = nl.request(c.NL80211_CMD_GET_SURVEY, c.NLM_F_DUMP, { dev });
+        for (let row in rows) {
+            let s = row.survey_info;
+            if (s?.frequency !== freq || type(s.time) != 'int' || type(s.busy) != 'int')
+                continue;
+            return { active_ms: s.time, busy_ms: s.busy, noise_dbm: s.noise ?? null };
+        }
+    } catch (e) {}
+    return null;
+}
+
+function clients(obj, freq) {
+    let reply = get(obj, 'get_clients');
+    if (type(reply?.clients) != 'object' || (reply.freq && reply.freq != freq))
+        return null;
+    let out = [];
+    for (let mac, sta in reply.clients) {
+        if (!sta.assoc) continue;
+        let signal = sta.signal;
+        // hostapd may report a signed dBm reading in a u32 attribute.
+        if (type(signal) == 'int' && signal >= 0x80000000) signal -= 4294967296;
+        push(out, {
+            mac: lc(mac), authorized: sta.authorized == null ? null : !!sta.authorized,
+            signal_dbm: signal >= -127 && signal < 0 ? signal : null,
+            tx_kbps: sta.rate?.tx ?? null, rx_kbps: sta.rate?.rx ?? null,
+            tx_bytes: sta.bytes?.tx ?? null, rx_bytes: sta.bytes?.rx ?? null
+        });
+    }
+    return out;
+}
+
+let board = get('system', 'board');
+data.board = board?.board_name ?? null;
+data.release = board?.release?.version ?? null;
+let objects;
+try { objects = bus.list(); } catch (e) {}
+if (!objects) push(data.warnings, 'no-ubus');
+for (let obj in (objects || [])) {
+    if (!match(obj, /^hostapd\.[a-zA-Z0-9_.-]+$/)) continue;
+    const dev = substr(obj, 8);
+    let status = get(obj, 'get_status');
+    if (!status?.bssid || !status.freq) {
+        push(data.warnings, 'no-status:' + dev);
+        continue;
+    }
+    let path = fs.readlink('/sys/class/net/' + dev + '/phy80211');
+    let stats = survey(dev, status.freq);
+    let stations = clients(obj, status.freq);
+    if (!stats) push(data.warnings, 'no-survey:' + dev);
+    if (stations == null) push(data.warnings, 'no-clients:' + dev);
+    push(data.bss, {
+        dev, phy: path ? fs.basename(path) : null,
+        bssid: lc(status.bssid), status: status.status ?? null,
+        ssid: status.ssid ?? null, frequency_mhz: status.freq,
+        channel: status.channel ?? null, survey: stats, clients: stations
+    });
+}
+if (!length(data.bss)) push(data.warnings, 'no-bss');
+const ports = fs.lsdir('/sys/class/net');
+if (!ports) push(data.warnings, 'no-sysfs');
+for (let dev in (ports || [])) {
+    if (!match(dev, /^(lan|wan|eth)[0-9]*$/)) continue;
+    let base = '/sys/class/net/' + dev + '/';
+    let up = read(base + 'carrier');
+    let speed = read(base + 'speed');
+    let duplex = read(base + 'duplex');
+    push(data.links, {
+        dev, carrier: up == '1' ? true : up == '0' ? false : null,
+        speed_mbps: up == '1' && match(speed, /^[1-9][0-9]*$/) ? int(speed) : null,
+        duplex: up == '1' && (duplex == 'full' || duplex == 'half') ? duplex : null
+    });
+}
+const end = clock(true);
+const seq = now[0] * 1000 + now[1] / 1000000;
+const elapsed = end[0] * 1000 + end[1] / 1000000 - seq;
+print(sprintf('%J\n', { v: 1, node_id: node, boot_id: boot, seq,
+    kind: 'snapshot', age_ms: elapsed, data }));

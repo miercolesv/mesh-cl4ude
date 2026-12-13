@@ -1,0 +1,65 @@
+# mesh-code
+
+Read-only Wi-Fi and Ethernet observation for vanilla OpenWrt 25.12.6. This is the first working slice of the [mesh-system plan](https://github.com/miercolesv/mesh-system/blob/main/docs/MASTER_IMPLEMENTATION_PLAN.md).
+
+The agent runs once and exits. The controller validates snapshots locally and computes channel utilization between samples. A workstation helper can collect several APs over existing SSH sessions. Nothing installs a service, writes UCI, changes bridges, restarts Wi-Fi, initiates scans or sends steering requests. Keep usteer running as usual.
+
+## Try it without hardware
+
+Run from the checkout with Python 3.9 or later. No Python packages are needed.
+
+```sh
+python3 tools/observe.py --demo
+```
+
+This replays two rounds from four **synthetic** nodes. The first round has no prior survey, so busy time shows as `?`. The second shows 31%, 25%, 45% and 12% on the simulated 5 GHz radios. The incomplete 2.4 GHz data is deliberate. These are sample inputs, not measurements of the deployment.
+
+## Observe OpenWrt over SSH
+
+Use trusted OpenSSH aliases or user@address values with working noninteractive key login and known host keys. The following aliases are examples. Start with one AP, then add others. This works from a workstation with Python and the OpenSSH client. On Windows use `py -3` in place of `python3`.
+
+```sh
+python3 tools/observe.py hall=root@hall
+python3 tools/observe.py flint=root@flint hall=root@hall floor1=root@floor1 attic=root@attic
+```
+
+The helper streams the agent to `ucode -` through SSH. No SCP, package installation or address discovery is needed. It samples twice by default, waiting five seconds between rounds. Use `--count 5` for a longer run. A failed host sets a nonzero exit code while working hosts continue.
+
+The router needs ucode and its fs module. The ubus module provides board and hostapd data. The optional nl80211 module provides survey counters. Missing facilities produce warnings. SSH access must allow those reads. Unknown readings stay unknown. Reported port names include eth interfaces, which can be internal CPU links. A speed alone cannot identify the upstream neighbor.
+
+Normal output omits SSIDs and MACs. **Raw snapshots contain SSIDs, MAC addresses and boot IDs.** Keep them private. Only use `--jsonl` when you need them. On a Linux workstation with ucode and its fs module, replay a capture as follows.
+
+```sh
+umask 077
+mkdir -p captures
+python3 tools/observe.py --jsonl hall=root@hall > captures/hall.local.jsonl
+ucode packages/mesh-controller/files/mesh-controller < captures/hall.local.jsonl
+```
+
+## Packages
+
+| Component | Current behavior |
+| --- | --- |
+| [mesh-agent](packages/mesh-agent/files/mesh-agent) | One v1 snapshot on stdout. Reads system board, hostapd status and clients, nl80211 survey, and Ethernet sysfs. |
+| [mesh-controller](packages/mesh-controller/files/mesh-controller) | Reads finite newline-delimited v1 input on stdin. Emits summary JSON per snapshot. No network listener, persistent state or dashboard. |
+| [observe.py](tools/observe.py) | Workstation convenience command for concurrent SSH samples and a human-readable summary. |
+
+Build unsigned, architecture-independent test APKs on Linux with the official OpenWrt 25.12.6 SDK unpacked. The build uses the SDK's own fakeroot and APK v3 tools.
+
+```sh
+export STAGING_DIR_HOST=/absolute/path/to/openwrt-sdk/staging_dir/host
+./tools/build-apk.sh
+```
+
+Outputs go to `dist/`. The agent package declares ucode, fs, ubus and nl80211 dependencies. The controller only needs ucode and fs. These test builds have no installation hooks, signing key or production feed. Package integrity checks do not establish publisher trust. Use the SSH path for early testing.
+
+## Development
+
+```sh
+python3 -m unittest discover -s tests -v
+ucode packages/mesh-controller/files/mesh-controller < tests/fixtures/home.jsonl
+```
+
+Tests require Python 3.9+ and ucode with fs. Set `UCODE` to an alternate executable and `UCLIB` to a directory of native modules when testing a local build. The suite supplies mock ubus, nl80211, sysfs and SSH. It never contacts a real AP.
+
+See the [snapshot contract](docs/SNAPSHOT.md) for units, rejection rules and limits. Next steps are checking real board capabilities, comparing driver counters with hostapd data and measuring resource use. Automatic adoption, configuration synchronization, persistent controller operation and active steering are future work.

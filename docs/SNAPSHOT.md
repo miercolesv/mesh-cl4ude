@@ -1,0 +1,39 @@
+# Snapshot v1
+
+The two ucode commands are the producer and validating consumer. The Python helper provides a quick display for trusted agent output. Use the controller to validate saved input. [The synthetic fixture](../tests/fixtures/home.jsonl) is a complete example.
+
+## Envelope
+
+Every nonempty input line must contain one object with exactly these fields. UTF-8 JSON, maximum 256 KiB per line. End a capture by closing stdin. The reducer reads buffered blocks and may delay output until EOF.
+
+| Key | Meaning |
+| --- | --- |
+| v, kind | Integer 1 and string snapshot |
+| node_id | Operator-assigned stable label, 1–32 ASCII letters, digits, underscore or hyphen, starting alphanumeric |
+| boot_id | Lowercase Linux boot UUID. A changed ID starts a new counter epoch. |
+| seq | Monotonic milliseconds at collection start within a boot. Use one collector per node. |
+| age_ms | Elapsed collection time. It excludes transport delay and time spent in a saved file. |
+| data | board, release, links, bss and warnings |
+
+Only compare sequences on the same node and boot. Input order establishes boot order. The first appearance of a previously unseen boot is assumed newer. The controller remembers up to 32 nodes and 32 retired boots per node per invocation. It reports duplicate, out-of-order and retired-boot events without changing the last accepted sample. A repeated sequence is a duplicate regardless of payload. A malformed record returns no summary, prints a line number on stderr and causes a final nonzero exit. Later valid lines can still be read.
+
+## Data
+
+- board and release are nullable strings. warnings lists unavailable facilities and per-interface gaps.
+- links contains dev, carrier, speed_mbps and duplex. The collector reads eth, lan and wan with optional numeric suffixes. Down ports report null speed and duplex. No physical adjacency is inferred.
+- bss contains dev, phy, bssid, status, ssid, frequency_mhz, channel, survey and clients. Multiple BSSs may share a PHY. Never sum their utilization. The frequency is the operating primary frequency. Missing surveys and client lists are null. An empty list means no associated stations observed.
+- Each associated client carries mac, authorized, signal_dbm, tx_kbps, rx_kbps, tx_bytes and rx_bytes. Signal is AP-side dBm. Byte counters and PHY rates are AP-relative where the driver reports them. A PHY rate does not measure application goodput.
+- survey contains active_ms, busy_ms and nullable noise_dbm on the operating frequency. Utilization is 100 × Δbusy / Δactive truncated to 0.1 percentage points. The reducer requires the same node, boot, BSSID, PHY and frequency, two valid samples within 30 seconds, collection times up to 5 seconds and positive active delta. Negative or impossible deltas, counter resets and missing data give null. A slow snapshot clears the baseline.
+
+## Scope of verification
+
+The hardware plan targets a Flint 2 controller and bridged Cudy nodes. This slice is transport-independent at the snapshot boundary. No key material or complete UCI or ubus dump is included. Raw identifiers are still private. No discovery, authenticated enrollment or remote control endpoint exists. Keep the reducer on trusted local input.
+
+The development checks used the v25.12.6 ucode source pin 85922056ef7abeace3cca3ab28bc1ac2d88e31b1 and the OpenWrt 25.12.6 x86-64 userspace interpreter. Radio and link responses were simulated. Test on a real AP before relying on any field.
+
+### Hardware checklist
+
+1. Record the board, OpenWrt version, available hostapd methods and interface names. Run a two-sample capture with usteer unchanged.
+2. Compare associated counts with LuCI and check the reported WAN or LAN port against the known cable and negotiated rate. Confirm the down ports have no positive speed.
+3. If survey data is available, check a quiet interval and a loaded interval. Record any missing counters. Do not equate missing counters with idle airtime.
+4. Verify no radio restart or bridge membership change. Record CPU and memory overhead and sanitize any saved captures before sharing.

@@ -1,0 +1,167 @@
+#!/usr/bin/ucode
+'use strict';
+// Local streaming validator and replay reducer. No listeners or control actions.
+const fs = require('fs');
+const nodes = {};
+const MAC = /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/;
+const DEV = /^[a-zA-Z0-9_.-]{1,15}$/;
+
+function check(ok, field) {
+    if (!ok) die('invalid ' + field);
+}
+function shape(x, fields) {
+    check(type(x) == 'object', 'object');
+    let expected = split(fields, ' ');
+    check(length(keys(x)) == length(expected), 'field count');
+    for (let k in expected) check(exists(x, k), k);
+}
+function number(x, low, high, field) {
+    check(type(x) == 'int' && x >= low && x <= high, field);
+}
+function optional(x, lo, hi, field) {
+    if (x != null) number(x, lo, hi, field);
+}
+function text(x, max, field) {
+    check(x == null || (type(x) == 'string' && length(x) <= max), field);
+}
+function name(x, re) {
+    check(type(x) == 'string' && match(x, re) && index(x, '\n') == -1, 'identifier');
+}
+function list(x, max) {
+    check(type(x) == 'array' && length(x) <= max, 'array');
+}
+function unique(seen, value) {
+    check(!exists(seen, value), 'duplicate identifier');
+    seen[value] = true;
+}
+
+function validate(e) {
+    shape(e, 'v kind node_id boot_id seq age_ms data');
+    check(e.v === 1 && e.kind === 'snapshot', 'version or kind');
+    name(e.node_id, /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$/);
+    name(e.boot_id, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+    number(e.seq, 0, 9007199254740991, 'seq');
+    number(e.age_ms, 0, 86400000, 'age_ms');
+    let d = e.data;
+    shape(d, 'board release links bss warnings');
+    text(d.board, 128, 'board');
+    text(d.release, 64, 'release');
+    list(d.warnings, 128);
+    for (let w in d.warnings) name(w, /^[a-z0-9-]+(:[a-zA-Z0-9_.-]{1,15})?$/);
+    list(d.links, 64);
+    let links = {}, ids = {}, devs = {};
+    for (let l in d.links) {
+        shape(l, 'dev carrier speed_mbps duplex');
+        name(l.dev, DEV);
+        unique(links, l.dev);
+        check(l.carrier == null || type(l.carrier) == 'bool', 'carrier');
+        optional(l.speed_mbps, 1, 1000000, 'speed');
+        check(l.duplex == null || l.duplex === 'half' || l.duplex === 'full', 'duplex');
+        if (l.carrier !== true) check(l.speed_mbps == null && l.duplex == null, 'down link');
+    }
+    list(d.bss, 32);
+    for (let b in d.bss) {
+        shape(b, 'dev phy bssid status ssid frequency_mhz channel survey clients');
+        name(b.dev, DEV);
+        name(b.bssid, MAC);
+        unique(ids, b.bssid);
+        unique(devs, b.dev);
+        if (b.phy != null) name(b.phy, DEV);
+        text(b.ssid, 32, 'SSID');
+        text(b.status, 64, 'status');
+        number(b.frequency_mhz, 2300, 7125, 'MHz');
+        optional(b.channel, 1, 255, 'channel');
+        if (b.survey != null) {
+            let s = b.survey;
+            shape(s, 'active_ms busy_ms noise_dbm');
+            number(s.active_ms, 0, 9007199254740991, 'active_ms');
+            number(s.busy_ms, 0, 9007199254740991, 'busy_ms');
+            optional(s.noise_dbm, -128, 0, 'noise');
+        }
+        if (b.clients == null) continue;
+        list(b.clients, 512);
+        let seen = {};
+        for (let c in b.clients) {
+            shape(c, 'mac authorized signal_dbm tx_kbps rx_kbps tx_bytes rx_bytes');
+            name(c.mac, MAC);
+            unique(seen, c.mac);
+            check(c.authorized == null || type(c.authorized) == 'bool', 'authorization');
+            optional(c.signal_dbm, -127, -1, 'signal');
+            for (let key in ['tx_kbps','rx_kbps','tx_bytes','rx_bytes'])
+                optional(c[key], 0, 9007199254740991, key);
+        }
+    }
+}
+
+function reduce(e) {
+    let n = nodes[e.node_id];
+    if (!n) {
+        check(length(keys(nodes)) < 32, 'node capacity');
+        n = nodes[e.node_id] = { retired: {}, seq: -1, prev: {} };
+    }
+    if (exists(n.retired, e.boot_id)) return 'retired-boot';
+    if (n.boot && n.boot != e.boot_id) {
+        check(length(keys(n.retired)) < 32, 'boot capacity');
+        n.retired[n.boot] = true;
+        n.prev = {};
+        n.seq = -1;
+    }
+    if (e.seq <= n.seq) return e.seq == n.seq ? 'duplicate' : 'out-of-order';
+    let fresh = e.age_ms <= 5000;
+    let next = {}, radios = [];
+    for (let b in e.data.bss) {
+        let p = n.prev[b.bssid], s = b.survey, busy = null;
+        if (fresh && s && b.phy && s.busy_ms <= s.active_ms) {
+            if (p && p.phy == b.phy && p.freq == b.frequency_mhz && e.seq - n.seq <= 30000) {
+                let active = s.active_ms - p.active, used = s.busy_ms - p.busy;
+                if (active > 0 && used >= 0 && used <= active)
+                    busy = int(1000 * used / active) / 10.0;
+            }
+            next[b.bssid] = { phy:b.phy, freq:b.frequency_mhz, active:s.active_ms, busy:s.busy_ms };
+        }
+        push(radios, { dev:b.dev, frequency_mhz:b.frequency_mhz, busy_pct:busy,
+            associated:b.clients == null ? null : length(b.clients) });
+    }
+    n.seq = e.seq;
+    n.boot = e.boot_id;
+    n.prev = next;
+    return { state:fresh ? 'accepted' : 'slow-snapshot', radios, links:e.data.links,
+        warnings:e.data.warnings };
+}
+
+function process(line) {
+    let e = json(line);
+    validate(e);
+    let result = reduce(e);
+    if (type(result) == 'string') result = { state:result };
+    result.node_id = e.node_id;
+    result.seq = e.seq;
+    print(sprintf('%J\n', result));
+}
+
+let line = '', count = 0, overflow = false, bad = false;
+function finish() {
+    count++;
+    try {
+        check(!overflow, 'line too long');
+        process(line);
+    } catch (err) {
+        warn(sprintf('Rejected snapshot on line %d\n', count));
+        bad = true;
+    }
+    line = '';
+    overflow = false;
+}
+while (true) {
+    let chunk = fs.stdin.read(4096);
+    if (!chunk) break;
+    let parts = split(chunk, '\n');
+    for (let i = 0; i < length(parts); i++) {
+        if (i) finish();
+        if (length(line) + length(parts[i]) > 262144) overflow = true;
+        if (!overflow) line += parts[i];
+    }
+}
+if (length(line) || overflow) finish();
+if (!count) warn('Expected newline-delimited v1 snapshots on stdin\n');
+exit((bad || !count) ? 1 : 0);
