@@ -128,6 +128,107 @@ function restore(s) {
     save(stateFile, s);
     return { state:'rolled-back' };
 }
+// M5 isolated trial. Only local root can authorize one exact station and pair.
+// No procd job or LuCI action issues a trial. Never alter steering services.
+const permit = run + 'trial-permit';
+function address(s) {
+    return valid(s, /^[0-9a-f][02468ace](:[0-9a-f]{2}){5}$/) && s != '00:00:00:00:00:00';
+}
+function trialKeys(mac, src, dst) {
+    ensure(address(mac) && address(src) && address(dst) && src !== dst &&
+        mac !== src && mac !== dst, 'invalid-addresses');
+    return { mac, src, dst };
+}
+function exclusive(bus) {
+    let objects = bus.list(), services = bus.call('service','list',{});
+    ensure(type(objects) == 'array' && length(objects) && type(services) == 'object' &&
+        length(keys(services)), 'ownership-unknown');
+    for (let name in objects)
+        ensure(!match(lc(name), /^(usteer|dawn)(\.|$)/), 'competing-steering');
+    for (let name, s in services)
+        if (match(lc(name), /^(usteer|dawn)$/))
+            for (let key, proc in (s.instances || {}))
+                ensure(proc.running === false, 'competing-steering');
+}
+function reportOK(hex, dst, channel) {
+    return valid(hex, /^[0-9a-fA-F]+$/) && length(hex) >= 26 && length(hex) <= 510 && length(hex) % 2 == 0 &&
+        lc(substr(hex, 0, 12)) === replace(dst, /:/g, '') &&
+        lc(substr(hex, 22, 2)) === sprintf('%02x', channel);
+}
+function trialRadio(bus, q, profile) {
+    let selected, attached = [], wanted = q.source ? q.src : q.dst;
+    let c = uci.cursor(), radios = bus.call('network.wireless', 'status', {});
+    for (let dev, r in radios) {
+        if (!r.up || r.pending) continue;
+        for (let net in (r.interfaces || [])) {
+            if (index(cfg.target, net.section) < 0 || !net.ifname) continue;
+            let obj = 'hostapd.' + net.ifname;
+            let b = bus.call(obj, 'get_status', {});
+            if (b?.status != 'ENABLED' || b.ssid !== profile.ssid) continue;
+            let list = bus.call(obj, 'get_clients', {});
+            ensure(type(list?.clients) == 'object' && list.freq === b.freq, 'client-state-unknown');
+            let sta = list.clients[q.mac];
+            if (sta?.assoc) push(attached, lc(b.bssid));
+            if (lc(b.bssid) !== wanted) continue;
+            ensure(!selected && b.channel > 0 && b.freq >= 2400 && b.freq < 5925, 'ambiguous-radio');
+            let section = iface(c, net.section);
+            ensure(section.hidden != '1' && section.disabled != '1', 'excluded-interface');
+            selected = { obj, sta, channel:b.channel, band:b.freq < 3000 ? 2 : 5, section };
+        }
+    }
+    ensure(selected, 'radio-not-found');
+    selected.attached = attached;
+    return selected;
+}
+function trialAgent(q, s) {
+    let keys = trialKeys(q.mac, q.src, q.dst);
+    ensure(type(q.source) == 'bool' && s.revision === q.revision && s.epoch === q.epoch &&
+        !s.pending && !s.failed, 'unverified-revision');
+    ensure(!length(inspect(s.profile).changed), 'local-drift');
+    let bus = require('ubus').connect();
+    ensure(bus, 'no-ubus');
+    let r = trialRadio(bus, q, s.profile);
+    if (q.phase === 'observe')
+        return { state:'observed', authorized:!!(r.sta?.assoc && r.sta.authorized),
+            attached:length(r.attached) };
+    exclusive(bus);
+    if (q.source) {
+        ensure(length(r.attached) == 1 && r.sta?.assoc && r.sta.authorized, 'not-associated');
+        ensure(r.section.bss_transition == '1' &&
+            (r.sta.extended_capabilities?.[2] & 8), 'btm-unavailable');
+    } else {
+        ensure(!length(r.attached), 'already-associated');
+        ensure(r.section.rrm_neighbor_report == '1', 'neighbor-report-unavailable');
+    }
+    if (q.phase === 'check') return { state:'ready', band:r.band, channel:r.channel };
+    let arm = read(permit);
+    ensure(arm && arm.boot === boot && arm.until > now() && arm.revision === s.revision &&
+        encode(arm.keys) === encode(keys), 'local-approval-required');
+    if (q.phase === 'armed') return { state:'ready', band:r.band, channel:r.channel };
+    ensure(r.band === q.band && r.channel === q.channel, 'radio-changed');
+    if (!q.source && q.phase === 'prepare') {
+        let v = bus.call(r.obj, 'rrm_nr_get_own', {})?.value;
+        ensure(v && lc(v[0]) === q.dst && v[1] === s.profile.ssid &&
+            reportOK(v[2], q.dst, r.channel), 'bad-neighbor-report');
+        ensure(fs.unlink(permit), 'approval-consumed');
+        return { state:'prepared', report:v[2] };
+    }
+    ensure(q.source && q.phase === 'send' && type(q.targetChannel) == 'int' &&
+        reportOK(q.report, q.dst, q.targetChannel), 'invalid-trial');
+    let last = read(run + 'trial-last');
+    ensure(!last || last.boot !== boot || now() - last.at >= 300, 'trial-cooldown');
+    exclusive(bus);
+    ensure(arm.until > now() && fs.unlink(permit), 'approval-consumed');
+    // Consume first. Lost replies must never cause a second transmission.
+    let token = 1 + now() % 255;
+    save(run + 'trial-last', { boot, at:now() });
+    bus.call(r.obj, 'bss_transition_request', { addr:q.mac, dialog_token:token,
+        neighbors:[q.report], disassociation_imminent:false, disassociation_timer:0,
+        abridged:false, validity_period:50, mbo_reason:0, cell_pref:0, reassoc_delay:0 });
+    ensure(!bus.error(), 'request-error');
+    return { state:'submitted', token };
+}
+
 function agent(q) {
     acquire('agent');
     if (cmd == 'abort') fs.unlink(run + 'guard');
@@ -142,6 +243,7 @@ function agent(q) {
         type(q.revision) == 'int' && q.revision > 0, 'invalid-request');
     ensure(!s.epoch || s.epoch === q.epoch, 'epoch-conflict');
     ensure(q.revision >= s.revision && q.revision >= (s.failed || 0), 'older-revision');
+    if (q.op === 'trial') return trialAgent(q, s);
     if (q.op == 'confirm') {
         let t = s.pending;
         ensure(t && t.token === q.token && t.revision === q.revision, 'invalid-confirm');
@@ -376,6 +478,64 @@ function web(d, list) {
     return rollout(d, list);
 }
 
+function trialController(d, list) {
+    ensure(length(ARGV) == 6 && d.revision > 0 && ARGV[1] !== ARGV[2], 'invalid-pair');
+    let pair = {}, c = uci.cursor();
+    for (let peer in list) pair[peer.id] = peer;
+    let from = pair[ARGV[1]], to = pair[ARGV[2]];
+    ensure(from && to && from.host !== to.host, 'unknown-pair');
+    for (let n in [from,to])
+        ensure(c.get('meshmon', n.id, 'roam_disabled') != '1', 'maintenance');
+    let ids = trialKeys(ARGV[3], ARGV[4], ARGV[5]);
+    function ask(peer, phase, extra) {
+        return request(peer, { ...ids, ...extra, op:'trial', phase, source:peer.id === from.id,
+            v:1, epoch:d.epoch, revision:d.revision });
+    }
+    let phase = cmd === 'trial-check' ? 'check' : 'armed';
+    let a = ask(from,phase,{}), b = ask(to,phase,{});
+    ensure(a.state == 'ready', 'source-' + a.state);
+    ensure(b.state == 'ready', 'target-' + b.state);
+    ensure(a.band === b.band && (a.band === 2 || a.band === 5), 'band-mismatch');
+    let result = { state:'ready', from:from.id, to:to.id, mac:ids.mac, at:now(), revision:d.revision };
+    if (cmd === 'trial-check') return result;
+    let start = now();
+    let target = ask(to,'prepare',{ band:b.band, channel:b.channel });
+    ensure(target.state == 'prepared', 'target-' + target.state);
+    ensure(now() - start <= 5, 'stale-target');
+    let log = run + 'trial-result';
+    result.state = 'submission-unknown';
+    save(log, result);
+    let response = ask(from,'send',{ band:a.band, channel:a.channel,
+        targetChannel:b.channel, report:target.report });
+    if (response.state !== 'submitted') {
+        if (response.state !== 'offline') result.state = 'source-' + response.state;
+        save(log, result);
+        ensure(false, result.state);
+    }
+    result.token = response.token;
+    result.at = now();
+    result.state = 'observing';
+    save(log, result);
+    let outcome = 'observation-incomplete';
+    for (let i = 0; i < 10 && now() - result.at < 10; i++) {
+        sleep(1000);
+        let dest = ask(to, 'observe', {}), src = ask(from, 'observe', {});
+        result.elapsed = now() - result.at;
+        if (src.state !== 'observed' || dest.state !== 'observed' || result.elapsed > 10) {
+            outcome = 'observation-incomplete';
+            break;
+        }
+        if (dest.authorized && dest.attached == 1 && !src.attached) {
+            outcome = 'target-authorized';
+            break;
+        }
+        outcome = src.authorized && !dest.attached ? 'still-on-source' : 'association-unclear';
+    }
+    result.state = outcome;
+    save(log, result);
+    return result;
+}
+
 function controller() {
     ensure(cfg.controller == '1', 'controller-only');
     acquire('controller');
@@ -403,6 +563,7 @@ function controller() {
     if (cmd == 'reconcile' && !d?.revision) return { state:'idle' };
     ensure(d, 'initialize-first');
     let list = peers();
+    if (cmd === 'trial-check' || cmd === 'trial-run') return trialController(d, list);
     if (job) return web(d, list);
     if (cmd == 'status') {
         for (let peer in list) {
@@ -462,6 +623,33 @@ try {
         exit(0);
     }
     ensure(length(boot) && valid(cfg?.id, idRE), 'configure-local-id');
+    if (cmd === 'trial-radios') {
+        let bus = require('ubus').connect();
+        let radios = bus.call('network.wireless', 'status', {});
+        for (let dev, r in radios) {
+            if (!r.up || r.pending) continue;
+            for (let net in (r.interfaces || [])) {
+                if (!net.ifname || index(cfg.target || [], net.section) < 0) continue;
+                let b = bus.call('hostapd.' + net.ifname, 'get_status', {});
+                if (b?.status === 'ENABLED')
+                    print(encode({ node:cfg.id, section:net.section, bssid:b.bssid, mhz:b.freq }) + '\n');
+            }
+        }
+        exit(0);
+    }
+    if (cmd === 'trial-arm' || cmd === 'trial-cancel') {
+        acquire('agent');
+        fs.unlink(permit);
+        if (cmd === 'trial-arm') {
+            let s = read(stateFile);
+            ensure(length(ARGV) == 4 && s?.revision && !s.pending && !s.failed, 'unverified-revision');
+            let keys = trialKeys(ARGV[1], ARGV[2], ARGV[3]);
+            exclusive(require('ubus').connect());
+            save(permit, { boot, revision:s.revision, keys, until:now()+120 });
+            print('One trial approved for 120 seconds\n');
+        }
+        exit(0);
+    }
     if (cmd == 'receive') {
         let q = json(fs.stdin.read(4096));
         print(encode(agent(q)) + '\n');

@@ -10,14 +10,14 @@ The APKs are unsigned development builds. Verify them against your trusted build
 
 ```powershell
 $Flint = "192.168.1.1"
-scp -O mesh-sync-0.4.0-r1.apk luci-app-mesh-0.4.0-r1.apk "root@${Flint}:/tmp/"
+scp -O mesh-sync-0.5.0-r1.apk luci-app-mesh-0.5.0-r1.apk "root@${Flint}:/tmp/"
 ssh "root@$Flint"
 ```
 
 On the Flint run
 
 ```sh
-apk add --allow-untrusted /tmp/mesh-sync-0.4.0-r1.apk /tmp/luci-app-mesh-0.4.0-r1.apk &&
+apk add --allow-untrusted /tmp/mesh-sync-0.5.0-r1.apk /tmp/luci-app-mesh-0.5.0-r1.apk &&
 /etc/init.d/meshsync restart &&
 /etc/init.d/rpcd restart
 ```

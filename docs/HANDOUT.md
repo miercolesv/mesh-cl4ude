@@ -1,13 +1,13 @@
-# Home mesh handout · v0.4.0
+# Home mesh handout · v0.5.0
 
-**13 December 2026 · OpenWrt 25.12.6 · [Release source](https://github.com/miercolesv/mesh-code/commit/be255b4d3f8c6ed00981c2d21766fa0df6222912)**
+**13 December 2026 · OpenWrt 25.12.6 · [Installed baseline source](https://github.com/miercolesv/mesh-code/commit/be255b4d3f8c6ed00981c2d21766fa0df6222912)**
 
 **Next step — verify the installed packages, then walk the house with one phone.** Keep usteer enabled. Mesh roaming runs in shadow mode. It records which moves it would suggest and watches for subsequent associations. It sends no steering requests.
 
 ## What has been verified
 
 - **On the routers** — all three managed nodes reported live telemetry. The first shared Wi-Fi profile was published as revision 1. All three returned `verified` with no changes needed. That establishes a baseline. A password change, automatic rollback and offline catch-up still need hardware trials.
-- **In development** — v0.4.0 passed 38 automated tests and desktop and mobile LuCI checks with synthetic data. Installation of v0.3.1 or v0.4.0 on the home network has yet to be confirmed.
+- **In development** — v0.4.0 passed 38 automated tests and desktop and mobile LuCI checks with synthetic data. The operator reported the 0.4.0 update installed. The walk test is pending. The [0.5.0 lab trial](TRIAL.md) is optional and has no hardware validation yet.
 
 ## Layout and Wi-Fi ownership
 

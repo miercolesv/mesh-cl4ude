@@ -1,5 +1,7 @@
 # mesh-code
 
+**[0.5.0 · Voluntary roaming trial and radio advice](docs/TRIAL.md)** — isolated one-client test, measured packet gaps, and native LuCI channel comparisons. Installation leaves normal roaming in shadow mode.
+
 **[Home mesh handout](docs/HANDOUT.md)** · Deployment status, AP layout, upgrade checklist, walk-test worksheet and recovery steps.
 
 Wi-Fi and Ethernet monitoring with optional SSID synchronization for vanilla OpenWrt 25.12.6. This is the first working slice of the [mesh-system plan](https://github.com/miercolesv/mesh-system/blob/main/docs/MASTER_IMPLEMENTATION_PLAN.md).
@@ -75,7 +77,7 @@ ucode packages/mesh-controller/files/mesh-controller < tests/fixtures/home.jsonl
 
 Tests require Python 3.9+ and ucode with fs. Set `UCODE` to an alternate executable and `UCLIB` to a directory of native modules when testing a local build. The suite supplies mock ubus, nl80211, sysfs and SSH. It never contacts a real AP.
 
-See the [snapshot contract](docs/SNAPSHOT.md) for units, rejection rules and limits. Next steps are checking real board capabilities, comparing driver counters with hostapd data and measuring resource use. Active steering remains future work.
+See the [snapshot contract](docs/SNAPSHOT.md) for units, rejection rules and limits. Next steps are checking real board capabilities, comparing driver counters with hostapd data and measuring resource use. Autonomous steering remains future work. The isolated trial requires local authorization on both APs.
 
 The sync integration suite requires ucode-mod-uci. It runs the production transaction code against temporary UCI files, with simulated SSH, hostapd and netifd. Check for skipped tests on host builds without libuci.
 

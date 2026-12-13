@@ -7,7 +7,7 @@ Run mesh-agent on every AP, including the Flint 2. Install mesh-controller and l
 Only the Flint needs new packages. Keep all existing agents, SSH keys and UCI settings. Copy the two unsigned APKs from a trusted build to /tmp. On the Flint run
 
 ```sh
-apk add --allow-untrusted /tmp/mesh-controller-0.4.0-r1.apk /tmp/luci-app-mesh-0.4.0-r1.apk &&
+apk add --allow-untrusted /tmp/mesh-controller-0.5.0-r1.apk /tmp/luci-app-mesh-0.5.0-r1.apk &&
 /etc/init.d/meshmon restart &&
 /etc/init.d/rpcd restart
 ```
@@ -28,13 +28,13 @@ Build the [monitoring packages](../README.md#packages) from this checkout. Copy 
 On each remote AP run
 
 ```sh
-apk add --allow-untrusted /tmp/mesh-agent-0.4.0-r1.apk
+apk add --allow-untrusted /tmp/mesh-agent-0.5.0-r1.apk
 ```
 
 On the Flint run
 
 ```sh
-apk add --allow-untrusted /tmp/mesh-agent-0.4.0-r1.apk /tmp/mesh-controller-0.4.0-r1.apk /tmp/luci-app-mesh-0.4.0-r1.apk
+apk add --allow-untrusted /tmp/mesh-agent-0.5.0-r1.apk /tmp/mesh-controller-0.5.0-r1.apk /tmp/luci-app-mesh-0.5.0-r1.apk
 /etc/init.d/rpcd restart
 ```
 

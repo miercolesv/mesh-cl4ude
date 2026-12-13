@@ -73,6 +73,7 @@ let pending;
 const rpc={declare:({method})=>async(...args)=>{
     if(method==='status')return {nodes};
     if(method==='roaming')return {seen:90,revision:2,sources:['flint','floor1'],excluded:['hall'],
+        trial:{mac:'02:00:00:00:01:0d',from:'floor1',to:'flint',state:'target-authorized',age:90},
         clients:[{mac:'02:00:00:00:01:0c',source:'flint',signal:-79,baseline:'IDLE',
             to:'floor1',gain:9,reason:'would suggest'}],
         history:[{at:50,mac:'02:00:00:00:01:0d',kind:'association changed',from:'floor1',to:'flint'}]};

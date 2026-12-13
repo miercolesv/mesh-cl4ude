@@ -81,6 +81,84 @@ function clients(nodes) {
             rate(c.tx_kbps), rate(c.rx_kbps)]));
 }
 
+// Inputs are locally measured channel blocks. Never infer regulatory permission
+// or a full bonded channel from the reported primary frequency alone.
+function rankSurvey(s, nodes, now) {
+    const n = nodes.find(n => n.id === s.node);
+    const radio = n?.radios?.find(r => r.dev === s.dev);
+    const widthOK = w => [20, 40, 80, 160].includes(w);
+    const percent = v => Number.isFinite(v) && v >= 0 && v <= 100;
+    const validBlock = b => Number.isInteger(b.center) && b.center >= 2400 && b.center <= 7125 &&
+        widthOK(b.width);
+    if (!radio || s.primary !== radio.frequency_mhz || !widthOK(s.width) ||
+        !Number.isInteger(s.measured) || now < s.measured || now - s.measured > 900 ||
+        !/^[A-Z]{2}$/.test(s.country) || s.country.length !== 2 ||
+        !Array.isArray(s.channels) || s.channels.length > 64 ||
+        !Array.isArray(s.neighbors) || s.neighbors.length > 256 ||
+        !s.neighbors.every(b => validBlock(b) && Number.isFinite(b.dbm) && b.dbm >= -127 && b.dbm < 0))
+        throw Error('Check the AP, current frequency, country, measurements and survey time.');
+    const band = f => f < 3000 ? 2 : f < 5925 ? 5 : 6;
+    const seen = new Set(), scores = [];
+    for (const c of s.channels) {
+        if (c.allowed !== true || c.dfs !== false || c.width !== s.width) continue;
+        if (!validBlock(c) || !Number.isInteger(c.primary) || band(c.primary) !== band(s.primary) ||
+            Math.abs(c.primary - c.center) > (s.width-20)/2 ||
+            (c.primary - c.center + (s.width-20)/2) % 20 !== 0 ||
+            !percent(c.busy) || seen.has(c.primary)) throw Error('Incomplete or ambiguous channel evidence.');
+        seen.add(c.primary);
+        let overlap = 0;
+        for (const b of s.neighbors) {
+            const shared = Math.max(0, Math.min(c.center + c.width/2, b.center + b.width/2) -
+                Math.max(c.center - c.width/2, b.center - b.width/2));
+            const weight = Math.max(0, Math.min(1, (b.dbm + 90) / 40));
+            overlap += weight * shared / c.width;
+        }
+        overlap = Math.min(1, overlap);
+        const cost = 0.5 * c.busy/100 + 0.4 * overlap + (c.primary === s.primary ? 0 : 0.1);
+        scores.push({ primary:c.primary, busy:c.busy, overlap, cost });
+    }
+    const current = scores.find(c => c.primary === s.primary);
+    if (!current || scores.length < 2) throw Error('Need the current channel and an eligible alternative.');
+    scores.sort((a,b) => a.cost-b.cost);
+    const best = scores[0], gain = current.cost-best.cost;
+    const change = gain >= 0.10-1e-9 && scores[1].cost-best.cost > 1e-9;
+    return { scores, choice:change ? best.primary : current.primary, change };
+}
+
+function advice(box, nodes, survey, setSurvey) {
+    const radios = [];
+    for (const node of nodes) for (const radio of node.radios || []) radios.push({node,radio});
+    box.append(el('h3', '', 'Radio advice'),
+        el('p', '', 'Shared primary frequencies are a reason to measure. Width, signal and airtime determine actual overlap.'),
+        table(['AP','Interface','Channel','MHz','Busy','Same primary on'], radios.map(({node,radio}) => {
+            const peers = radios.filter(p => p.node.id !== node.id && p.radio.frequency_mhz === radio.frequency_mhz);
+            return [node.label, radio.dev, radio.channel, radio.frequency_mhz, display(radio.busy_pct, '%'),
+                peers.map(p => p.node.label).join(', ') || '—'];
+        })));
+    box.append(el('h3', '', 'Compare a measured survey'),
+        el('p', '', 'Local JSON only. Check allowed channels and width against the AP first. DFS blocks are excluded. This page cannot change channels.'));
+    const input = el('input', 'cbi-input-file');
+    input.type = 'file';
+    input.accept = '.json';
+    input.onchange = async () => {
+        const f = input.files[0];
+        if (!f) return;
+        try {
+            if (f.size > 65536) throw Error();
+            setSurvey(JSON.parse(await f.text()));
+        } catch (_) { setSurvey({}); }
+    };
+    box.append(input);
+    if (!survey) return box.append(el('p', '', 'Hold current channels until comparable measurements are available.'));
+    try {
+        const result = rankSurvey(survey, nodes, Math.floor(Date.now()/1000));
+        box.append(el('h4', '', survey.node + ' · ' + survey.dev + ' · ' + survey.country + ' · ' + survey.width + ' MHz'),
+            el('p', '', (result.change ? 'Review candidate ' : 'Hold ') + result.choice + ' MHz'),
+            table(['Primary MHz','Busy','Weighted overlap','Cost'], result.scores.map(c =>
+                [c.primary, c.busy + '%', c.overlap.toFixed(2), c.cost.toFixed(3)])));
+    } catch (e) { box.append(el('p', 'alert-message warning', 'Hold current channel. ' + e.message)); }
+}
+
 function roaming(box, data, nodes) {
     box.append(el('h3', '', 'Roaming · Shadow mode'),
         el('p', '', 'Observation only. Existing steering settings stay in control. A suggestion sends no request.'));
@@ -91,6 +169,13 @@ function roaming(box, data, nodes) {
     const label = id => nodes.find(n => n.id === id)?.label || id;
     box.append(el('p', '', 'Profile r' + data.revision + ' · usteer data from ' +
         (data.sources.map(label).join(', ') || 'no APs')));
+    if (data.trial) {
+        const t = data.trial;
+        box.append(el('h3', '', 'Last operator trial'),
+            table(['Station','From','To','Observed result','Age'],
+                [[t.mac, label(t.from), label(t.to), t.state, display(t.age, 's')]]),
+            el('p', '', 'Authorization alone does not establish traffic recovery. Check the separate probe recording.'));
+    }
     if (data.excluded.length)
         box.append(el('p', 'alert-message warning', 'Excluded from comparison — ' + data.excluded.map(label).join(', ') +
             '. Check agent version, synchronization status, maintenance and wired links.'));
@@ -113,8 +198,8 @@ return view.extend({
         const root = el('div'), head = el('h2', '', 'Mesh topology'), summary = el('p'),
             tabs = el('ul', 'cbi-tabmenu'), content = el('div', 'cbi-section');
         root.append(head, summary, tabs, content);
-        let mode = 'Topology', selected, shadow, nodes = [], failed = false;
-        for (const label of ['Topology', 'Clients', 'Roaming']) {
+        let mode = 'Topology', selected, shadow, survey, nodes = [], failed = false;
+        for (const label of ['Topology', 'Clients', 'Roaming', 'Radio advice']) {
             const li = el('li'), a = el('a', '', label);
             a.href = '#';
             a.onclick = e => { e.preventDefault(); mode = label; draw(); if (mode === 'Roaming') refresh(); };
@@ -134,6 +219,7 @@ return view.extend({
                 content.append(el('p', '', 'Configure /etc/config/meshmon and start meshmon.'));
                 return;
             }
+            if (mode === 'Radio advice') return advice(content, nodes, survey, s => { survey = s; draw(); });
             if (mode === 'Roaming') return roaming(content, shadow, nodes);
             if (mode === 'Clients') {
                 content.append(el('h3', '', 'Connected clients'),
@@ -189,6 +275,7 @@ return view.extend({
                 nodes = data.nodes;
                 failed = false;
                 const focus = content.contains(document.activeElement) && document.activeElement.dataset.id;
+                if (mode === 'Radio advice' && document.activeElement?.type === 'file') return;
                 draw();
                 if (focus) for (const b of content.querySelectorAll('button'))
                     if (b.dataset.id === focus) b.focus({ preventScroll:true });

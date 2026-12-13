@@ -302,3 +302,103 @@ exec "$d/exec" receive
         (self.base / 'hall/offline').touch()
         self.assertEqual(self.web('publish', 0, token=q['token'])['state'], 'targets-changed')
         self.assertEqual(self.rpc('summary')['revision'], 0)
+
+    def trial_setup(self):
+        self.call('preview')
+        self.call('publish')
+        self.ids = ['02:00:00:00:00:11', '02:00:00:00:00:aa', '02:00:00:00:00:bb']
+        self.pair = ['hall', 'floor1', *self.ids]
+        self.sent = self.base / 'sent'
+        for node, source in [('hall', True), ('floor1', False)]:
+            d = self.base / node
+            path = d / 'wireless'
+            path.write_text(path.read_text().replace("config wifi-iface 'guest'",
+                " option bss_transition '1'\n option rrm_neighbor_report '1'\nconfig wifi-iface 'guest'"))
+            mock = """const fs=require('fs');
+let source = SOURCE, bssid='BSSID', mac='CLIENT';
+return {connect:()=>({
+    error:()=>null,
+    list:()=>fs.stat('DIR/compete') ? ['hostapd','usteer'] : ['hostapd'],
+    call:function(obj, method, args) {
+        if (obj=='service') return {network:{instances:{}}};
+        if (obj=='network.wireless') return {radio0:{up:true,
+            interfaces:[{section:'main', ifname:'phy0-ap0'}]}};
+        if (method=='get_status') return {status:'ENABLED', bssid, channel:36,
+            freq:5180, ssid:"Home's 5G"};
+        if (method=='get_clients') {
+            let clients={};
+            if (source != !!fs.stat('SENT'))
+                clients[mac]={authorized:true,assoc:true,extended_capabilities:[0,0,8]};
+            return {freq:5180,clients};
+        }
+        if (method=='rrm_nr_get_own')
+            return {value:[bssid,"Home's 5G",'0200000000bb00000000732409']};
+        if (method=='bss_transition_request') {
+            fs.writefile('SENT',sprintf('%J',args));
+            return null;
+        }
+        die('unexpected call');
+    }
+})};"""
+            (d / 'ubus.uc').write_text(mock.replace('SOURCE', str(source).lower())
+                .replace('BSSID', self.ids[1 if source else 2]).replace('CLIENT', self.ids[0])
+                .replace('DIR', str(d)).replace('SENT', str(self.sent)))
+
+    def test_trial_one_voluntary_request(self):
+        self.trial_setup()
+        self.assertIn('ready', self.call('trial-check', *self.pair))
+        self.assertIn('approval-required', self.call('trial-run', *self.pair, ok=False))
+        self.assertFalse(self.sent.exists())
+        for node in self.pair[:2]:
+            self.call('trial-arm', *self.ids, node=node)
+        self.assertIn('target-authorized', self.call('trial-run', *self.pair))
+        msg = json.loads(self.sent.read_text())
+        self.assertFalse(msg['disassociation_imminent'])
+        self.assertFalse(msg['abridged'])
+        self.assertEqual(msg['disassociation_timer'], 0)
+        self.assertEqual(msg['addr'], self.ids[0])
+        self.assertEqual(len(msg['neighbors']), 1)
+        self.sent.unlink()
+        self.call('trial-run', *self.pair, ok=False)
+        self.assertFalse(self.sent.exists())
+
+    def test_trial_conflict_and_expiry(self):
+        self.trial_setup()
+        for node in self.pair[:2]:
+            self.call('trial-arm', *self.ids, node=node)
+        conflict = self.base / 'hall/compete'
+        conflict.touch()
+        self.assertIn('competing-steering', self.call('trial-run', *self.pair, ok=False))
+        conflict.unlink()
+        permit = self.base / 'floor1/run/trial-permit'
+        permit.write_text(json.dumps(dict(json.loads(permit.read_text()), until=0)))
+        self.assertIn('approval-required', self.call('trial-run', *self.pair, ok=False))
+        self.call('trial-cancel', node='hall')
+        self.assertFalse(self.sent.exists())
+        self.assertFalse((self.base / 'hall/run/trial-permit').exists())
+
+    def test_trial_ineligible_client_and_target(self):
+        self.trial_setup()
+        src = self.base / 'hall/ubus.uc'
+        src.write_text(src.read_text().replace('[0,0,8]', '[0,0,0]'))
+        self.assertIn('btm-unavailable', self.call('trial-check', *self.pair, ok=False))
+        self.assertIn('invalid-pair', self.call('trial-run', 'hall', 'hall', *self.ids, ok=False))
+        self.assertFalse(self.sent.exists())
+
+    def test_trial_rejects_bad_report_and_repeated_run(self):
+        self.trial_setup()
+        self.assertIn(self.ids[1], self.call('trial-radios', node='hall'))
+        for node in self.pair[:2]:
+            self.call('trial-arm', *self.ids, node=node)
+        target = self.base / 'floor1/ubus.uc'
+        original = target.read_text()
+        target.write_text(original.replace('0200000000bb', '0200000000cc'))
+        self.assertIn('bad-neighbor-report', self.call('trial-run', *self.pair, ok=False))
+        self.assertFalse(self.sent.exists())
+        target.write_text(original)
+        self.call('trial-run', *self.pair)
+        self.sent.unlink()
+        for node in self.pair[:2]:
+            self.call('trial-arm', *self.ids, node=node)
+        self.assertIn('trial-cooldown', self.call('trial-run', *self.pair, ok=False))
+        self.assertFalse(self.sent.exists())

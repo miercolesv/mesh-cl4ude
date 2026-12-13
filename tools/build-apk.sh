@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 : "${STAGING_DIR_HOST:?Set STAGING_DIR_HOST to the SDK staging_dir/host absolute path}"
 export STAGING_DIR_HOST
 bin="$STAGING_DIR_HOST/bin"
-version=0.4.0-r1
+version=0.5.0-r1
 mkdir -p dist
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT

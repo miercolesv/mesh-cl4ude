@@ -1,4 +1,6 @@
 """Optional Chromium smoke test. Run tools/preview.py first."""
+import json
+import time
 import os
 from pathlib import Path
 from playwright.sync_api import sync_playwright
@@ -28,6 +30,21 @@ with sync_playwright() as pw:
         assert '9 dB' in page.text_content('#app')
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
         page.screenshot(path=f'build/roaming-{width}.png', full_page=True)
+        assert 'target-authorized' in page.text_content('#app')
+        page.click('text=Radio advice')
+        fixture = dict(node='flint', dev='phy0-ap0', primary=2412, width=20, country='IE',
+                       measured=int(time.time()), neighbors=[dict(center=2412, width=20, dbm=-50)],
+                       channels=[dict(primary=f, center=f, width=20, allowed=True, dfs=False, busy=b)
+                                 for f, b in [(2412, 60), (2462, 15)]])
+        def check(data, expected):
+            page.locator('input[type=file]').set_input_files(
+                dict(name='test.json', mimeType='application/json', buffer=json.dumps(data).encode()))
+            page.wait_for_selector('text=' + expected)
+        check(fixture, 'Review candidate 2462 MHz')
+        page.screenshot(path=f'build/advice-{width}.png', full_page=True)
+        check(dict(fixture, measured=0), 'Hold current channel.')
+        fixture['channels'][1]['dfs'] = True
+        check(fixture, 'Need the current channel')
         page.click('#manage')
         page.fill('#mesh-ssid', 'New Wi-Fi')
         page.screenshot(path=f'build/manage-{width}.png', full_page=True)
