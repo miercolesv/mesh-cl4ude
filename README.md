@@ -1,5 +1,7 @@
 # mesh-code
 
+**[Home mesh handout](docs/HANDOUT.md)** · Deployment status, AP layout, upgrade checklist, walk-test worksheet and recovery steps.
+
 Wi-Fi and Ethernet monitoring with optional SSID synchronization for vanilla OpenWrt 25.12.6. This is the first working slice of the [mesh-system plan](https://github.com/miercolesv/mesh-system/blob/main/docs/MASTER_IMPLEMENTATION_PLAN.md).
 
 **[Upgrade to 0.4.0 and evaluate roaming](docs/ROAMING.md)** in LuCI under Status → Mesh topology → Roaming. The shadow policy compares fresh client reports and records observed moves while usteer remains in control.

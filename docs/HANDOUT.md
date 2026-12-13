@@ -1,0 +1,61 @@
+# Home mesh handout · v0.4.0
+
+**13 December 2026 · OpenWrt 25.12.6 · [Release source](https://github.com/miercolesv/mesh-code/commit/be255b4d3f8c6ed00981c2d21766fa0df6222912)**
+
+**Next step — verify the installed packages, then walk the house with one phone.** Keep usteer enabled. Mesh roaming runs in shadow mode. It records which moves it would suggest and watches for subsequent associations. It sends no steering requests.
+
+## What has been verified
+
+- **On the routers** — all three managed nodes reported live telemetry. The first shared Wi-Fi profile was published as revision 1. All three returned `verified` with no changes needed. That establishes a baseline. A password change, automatic rollback and offline catch-up still need hardware trials.
+- **In development** — v0.4.0 passed 38 automated tests and desktop and mobile LuCI checks with synthetic data. Installation of v0.3.1 or v0.4.0 on the home network has yet to be confirmed.
+
+## Layout and Wi-Fi ownership
+
+The Flint 2 routes traffic, runs the controller and provides Wi-Fi. All other APs use wired backhaul in bridge mode. There is no separate switch.
+
+| Node | Location and device | Upstream path | Managed Wi-Fi sections |
+| --- | --- | --- | --- |
+| `flint` | Ground floor, living room · Flint 2 | Root | `default_radio0`, `default_radio1` |
+| `hall` | Ground floor, entrance hall · M3000 | Direct to Flint | `wifinet2`, `wifinet3` |
+| `floor1` | First floor, near the middle · WR3000H | Direct to Flint, 2.5 Gbps observed | `wifinet2`, `wifinet3` |
+| Future `attic` | Archer C7 awaiting replacement by a second WR3000H | 1 Gbps via `floor1` in the last reported layout | Outside the managed group |
+
+Only the main dual-band network is shared. Each current node has a separate hidden emergency network. Keep those sections outside sync. On the Cudys the emergency section is `wifinet4`. On the Flint it is `wifinet2`. **Never copy the Flint's section list to the Cudys.** A radio reload can briefly interrupt every SSID on the radio.
+
+The hall link has negotiated both 100 Mbps and 2.5 Gbps. Record its speed before each test. Check the cable and terminations if it drops again. A future direct attic cable would free up a different layout, with the hall on a gigabit port. Update the configured parent only after physically moving a cable. Verify the replacement AP's SSH identity and local target names before [enrolling it](LUCI.md#enroll-a-paired-ap).
+
+## Before the walk
+
+1. On each device run `apk info -v | grep -E '^(mesh-|luci-app-mesh-)'` to check versions. The Flint needs the 0.4.0 agent, controller and LuCI app. The two Cudys each need the 0.4.0 agent. Working mesh-sync installations can stay in place. Follow the [upgrade commands](ROAMING.md#upgrade-from-031) if needed. The development APKs are unsigned.
+2. On the Flint run the checks below. Expect each managed node to verify the same desired revision. Confirm three reporting nodes and review any excluded APs. An old agent can still report basic telemetry.
+3. In **LuCI → Status → Mesh topology → Clients**, identify the test phone using the MAC it uses for this network. Open **Roaming** on a second device so the results stay visible.
+
+```sh
+mesh-sync status
+ubus call meshmon status
+ubus call meshmon roaming
+```
+
+## Walk test
+
+Connect the phone to the main SSID. Keep a continuous ping to the Flint's LAN address running on the phone if possible. Walk slowly from the living room to the hall, then upstairs and back. Pause for 20–30 seconds at each stop. Repeat in the reverse direction without changing radio settings.
+
+| Stop | Serving AP and RSSI | Suggested AP and gain | Actual next AP | Lost pings or interruption | Returned within 60 s? |
+| --- | --- | --- | --- | --- | --- |
+| Living room | | | | | |
+| Entrance hall | | | | | |
+| First floor | | | | | |
+| Return | | | | | |
+
+- **Would suggest** — the policy saw sustained weakness or load and at least 6 dB of improvement in three qualifying same-band observations. The suggested move is hypothetical.
+- **Need fresh paired reports** — the phone may have reported only neighboring APs. A weak serving signal alone cannot identify a better target. Inspect `ubus call usteer connected_clients` on the serving AP.
+- **Excluded** — check agent version, revision, telemetry age and the physical uplink. A link at 100 Mbps is still connected. A down link excludes its branch.
+- **Association changed** — the phone appeared on another AP. Use the ping record to assess interruption. The observed move alone cannot identify its cause.
+
+Keep raw output private because it includes device identifiers. Share a sanitized table for review. [Trace capture and replay](ROAMING.md#walk-test-and-replay) are available for closer analysis.
+
+## Operating the network
+
+Use **Network → Mesh Wi-Fi** on the Flint for [preview, apply and rollback](LUCI.md). Use wired administration and verify the target list first. A failed confirmation triggers local recovery after roughly 90 seconds. A working but unwanted password can still pass verification. Check association, DHCP and connectivity with a real client. To restore the preceding shared profile, use **Rollback** or run `mesh-sync rollback` on the Flint.
+
+For the next development session, compare the walk results against the [M4 and M5 criteria](https://github.com/miercolesv/mesh-system/blob/main/docs/MASTER_IMPLEMENTATION_PLAN.md). Investigate missing reports and repeated reversals before considering a voluntary steering trial on an isolated pair. Keep a single steering authority.
