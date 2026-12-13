@@ -211,3 +211,25 @@ exec "$d/exec" receive
         self.assertEqual(json.loads(self.draft.read_text()), dict(self.new, ssid='Example'))
         self.assertIn('Baseline', self.call('list'))
         self.assertEqual((self.base / 'flint/wireless').read_text(), WIRELESS)
+
+    def test_explicit_ccmp_baseline(self):
+        # The controller and every receiver must preserve the explicit cipher.
+        flint = self.base / 'flint'
+        self.draft.unlink()
+        (flint / 'data/desired.json').unlink()
+        (flint / 'wireless').write_text(WIRELESS.replace("'psk2'", "'psk2+ccmp'", 1))
+        self.call('init', 'main')
+        self.assertEqual(json.loads(self.draft.read_text())['encryption'], 'psk2+ccmp')
+        self.call('preview')
+        self.call('publish')
+        self.assertFalse((flint / 'reloads').exists())
+        for node in ('hall', 'floor1', 'flint'):
+            config = (self.base / node / 'wireless').read_text()
+            self.assertEqual(config.count("'psk2+ccmp'"), 1)
+            self.assertEqual(config.count("'psk2'"), 1)
+            self.assertIn('guest-key', config)
+        self.draft.write_text(json.dumps(self.new))
+        self.call('preview')
+        self.call('publish')
+        self.call('rollback')
+        self.assertIn("'psk2+ccmp'", (flint / 'wireless').read_text())

@@ -35,7 +35,8 @@ function valid(s, re) {
 function profile(p) {
     ensure(type(p?.ssid) == 'string' && length(p.ssid) >= 1 && length(p.ssid) <= 32 &&
         !match(p.ssid, /[[:cntrl:]]/) && index(p.ssid, chr(0)) < 0, 'invalid-ssid');
-    ensure(p.encryption === 'psk2' || p.encryption === 'sae' ||
+    ensure(p.encryption === 'psk2' || p.encryption === 'psk2+ccmp' ||
+        p.encryption === 'sae' ||
         p.encryption === 'sae-mixed', 'unsupported-security');
     ensure(valid(p.key, /^[ -~]{8,63}$/) && index(p.key, chr(0)) < 0, 'invalid-passphrase');
     return { ssid:p.ssid, encryption:p.encryption, key:p.key };

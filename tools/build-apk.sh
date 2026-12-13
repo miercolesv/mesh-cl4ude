@@ -22,6 +22,7 @@ for name in mesh-agent mesh-controller luci-app-mesh mesh-sync; do
         install -Dm755 "$src/$name" "$root/usr/bin/$name"
         install -Dm755 "$src/meshmon" "$root/etc/init.d/meshmon" ;;
       mesh-sync)
+        version=0.3.0-r2
         deps="$deps ucode-mod-uci ucode-mod-ubus dropbear ubus"
         install -Dm755 "$src/mesh-sync" "$root/usr/bin/mesh-sync"
         install -Dm755 "$src/init" "$root/etc/init.d/meshsync"

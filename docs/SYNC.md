@@ -14,15 +14,15 @@ Extract the development ZIP. Use trusted builds and verify SHA256SUMS. Replace t
 $Flint = "192.168.1.1"
 $Hall = "192.168.1.2"
 $Floor1 = "192.168.1.3"
-scp -O mesh-sync-0.3.0-r1.apk mesh-controller-0.3.0-r1.apk luci-app-mesh-0.3.0-r1.apk "root@${Flint}:/tmp/"
-scp -O mesh-sync-0.3.0-r1.apk "root@${Hall}:/tmp/"
-scp -O mesh-sync-0.3.0-r1.apk "root@${Floor1}:/tmp/"
+scp -O mesh-sync-0.3.0-r2.apk mesh-controller-0.3.0-r1.apk luci-app-mesh-0.3.0-r1.apk "root@${Flint}:/tmp/"
+scp -O mesh-sync-0.3.0-r2.apk "root@${Hall}:/tmp/"
+scp -O mesh-sync-0.3.0-r2.apk "root@${Floor1}:/tmp/"
 ```
 
 On the Flint run
 
 ```sh
-apk add --allow-untrusted /tmp/mesh-sync-0.3.0-r1.apk /tmp/mesh-controller-0.3.0-r1.apk /tmp/luci-app-mesh-0.3.0-r1.apk &&
+apk add --allow-untrusted /tmp/mesh-sync-0.3.0-r2.apk /tmp/mesh-controller-0.3.0-r1.apk /tmp/luci-app-mesh-0.3.0-r1.apk &&
 /etc/init.d/meshmon restart &&
 /etc/init.d/rpcd restart
 mesh-sync list
@@ -31,11 +31,11 @@ mesh-sync list
 On each Cudy run
 
 ```sh
-apk add --allow-untrusted /tmp/mesh-sync-0.3.0-r1.apk
+apk add --allow-untrusted /tmp/mesh-sync-0.3.0-r2.apk
 mesh-sync list
 ```
 
-List reports section names, SSIDs, radios and encryption without keys. Take a private backup of each router's wireless config. Use stable named, enabled AP sections with psk2, sae-mixed or sae and an 8–63 printable ASCII passphrase. Anonymous sections, enterprise, open and multi-key configurations are outside this version. The SSID must be 1–32 bytes. Keep existing PMF, roaming and authentication options compatible. Avoid concurrent LuCI changes and other Wi-Fi configuration writers during rollout. Channel, width, transmit power, network bindings, VLANs, bridges, DHCP and usteer are outside the sync profile.
+List reports section names, SSIDs, radios and encryption without keys. Take a private backup of each router's wireless config. Use stable named, enabled AP sections with psk2, psk2+ccmp, sae-mixed or sae and an 8–63 printable ASCII passphrase. Anonymous sections, enterprise, open and multi-key configurations are outside this version. The SSID must be 1–32 bytes. Keep existing PMF, roaming and authentication options compatible. Avoid concurrent LuCI changes and other Wi-Fi configuration writers during rollout. Channel, width, transmit power, network bindings, VLANs, bridges, DHCP and usteer are outside the sync profile.
 
 ## 2. Select the exact targets
 

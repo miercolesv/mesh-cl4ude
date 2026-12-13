@@ -6,7 +6,7 @@ case "$1" in
     edit)
         printf 'SSID (blank keeps draft) > '
         IFS= read -r ssid || exit 1
-        printf 'Security psk2 / sae-mixed / sae (blank keeps draft) > '
+        printf 'Security psk2 / psk2+ccmp / sae-mixed / sae (blank keeps draft) > '
         IFS= read -r mode || exit 1
         printf 'Passphrase (hidden, blank keeps draft) > '
         IFS= read -rs pass || exit 1
