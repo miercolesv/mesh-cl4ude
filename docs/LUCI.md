@@ -1,5 +1,7 @@
 # Mesh Wi-Fi management
 
+**Upgrading an existing mesh to 0.6.0?** Use the [controller-first instructions](DISCOVERY.md#upgrade-existing-nodes) for the new dependencies and startup order.
+
 ## Enable the management page on an initialized 0.3.0 controller
 
 For the complete 0.4.0 roaming upgrade also follow [the roaming instructions](ROAMING.md).
@@ -10,14 +12,14 @@ The APKs are unsigned development builds. Verify them against your trusted build
 
 ```powershell
 $Flint = "192.168.1.1"
-scp -O mesh-sync-0.5.0-r1.apk luci-app-mesh-0.5.0-r1.apk "root@${Flint}:/tmp/"
+scp -O mesh-sync-0.6.0-r1.apk luci-app-mesh-0.6.0-r1.apk "root@${Flint}:/tmp/"
 ssh "root@$Flint"
 ```
 
 On the Flint run
 
 ```sh
-apk add --allow-untrusted /tmp/mesh-sync-0.5.0-r1.apk /tmp/luci-app-mesh-0.5.0-r1.apk &&
+apk add --allow-untrusted /tmp/mesh-sync-0.6.0-r1.apk /tmp/luci-app-mesh-0.6.0-r1.apk &&
 /etc/init.d/meshsync restart &&
 /etc/init.d/rpcd restart
 ```

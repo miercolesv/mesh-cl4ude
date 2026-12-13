@@ -1,13 +1,15 @@
-# Home mesh handout · v0.5.0
+# Home mesh handout · v0.6.0
 
 **13 December 2026 · OpenWrt 25.12.6 · [Installed baseline source](https://github.com/miercolesv/mesh-code/commit/be255b4d3f8c6ed00981c2d21766fa0df6222912)**
 
-**Next step — verify the installed packages, then walk the house with one phone.** Keep usteer enabled. Mesh roaming runs in shadow mode. It records which moves it would suggest and watches for subsequent associations. It sends no steering requests.
+**[Upgrade and pair the new AP](DISCOVERY.md) independently of walk testing.** Keep usteer enabled. Mesh roaming runs in shadow mode. It records which moves it would suggest and watches for subsequent associations. It sends no steering requests.
 
 ## What has been verified
 
 - **On the routers** — all three managed nodes reported live telemetry. The first shared Wi-Fi profile was published as revision 1. All three returned `verified` with no changes needed. That establishes a baseline. A password change, automatic rollback and offline catch-up still need hardware trials.
 - **In development** — v0.4.0 passed 38 automated tests and desktop and mobile LuCI checks with synthetic data. The operator reported the 0.4.0 update installed. The walk test is pending. The [0.5.0 lab trial](TRIAL.md) is optional and has no hardware validation yet.
+
+- **0.6.0** adds temporary pairing, passive usteer peer visibility and wired path inference. The hardware rollout is pending.
 
 ## Layout and Wi-Fi ownership
 
@@ -22,11 +24,11 @@ The Flint 2 routes traffic, runs the controller and provides Wi-Fi. All other AP
 
 Only the main dual-band network is shared. Each current node has a separate hidden emergency network. Keep those sections outside sync. On the Cudys the emergency section is `wifinet4`. On the Flint it is `wifinet2`. **Never copy the Flint's section list to the Cudys.** A radio reload can briefly interrupt every SSID on the radio.
 
-The hall link has negotiated both 100 Mbps and 2.5 Gbps. Record its speed before each test. Check the cable and terminations if it drops again. A future direct attic cable would free up a different layout, with the hall on a gigabit port. Update the configured parent only after physically moving a cable. Verify the replacement AP's SSH identity and local target names before [enrolling it](LUCI.md#enroll-a-paired-ap).
+The hall link has negotiated both 100 Mbps and 2.5 Gbps. Record its speed before each test. Check the cable and terminations if it drops again. A future direct attic cable would free up a different layout, with the hall on a gigabit port. Update the configured parent only after physically moving a cable. Verify the replacement AP's SSH identity and local target names before [pairing it](DISCOVERY.md#add-the-attic-wr3000h).
 
 ## Before the walk
 
-1. On each device run `apk info -v | grep -E '^(mesh-|luci-app-mesh-)'` to check versions. The Flint needs the 0.4.0 agent, controller and LuCI app. The two Cudys each need the 0.4.0 agent. Working mesh-sync installations can stay in place. Follow the [upgrade commands](ROAMING.md#upgrade-from-031) if needed. The development APKs are unsigned.
+1. On each device run `apk info -v | grep -E '^(mesh-|luci-app-mesh-)'` to check versions. The walk test works with 0.4.0 or later. Follow the [0.6.0 upgrade commands](DISCOVERY.md#upgrade-existing-nodes) for automatic discovery. The development APKs are unsigned.
 2. On the Flint run the checks below. Expect each managed node to verify the same desired revision. Confirm three reporting nodes and review any excluded APs. An old agent can still report basic telemetry.
 3. In **LuCI → Status → Mesh topology → Clients**, identify the test phone using the MAC it uses for this network. Open **Roaming** on a second device so the results stay visible.
 

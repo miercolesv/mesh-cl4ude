@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 : "${STAGING_DIR_HOST:?Set STAGING_DIR_HOST to the SDK staging_dir/host absolute path}"
 export STAGING_DIR_HOST
 bin="$STAGING_DIR_HOST/bin"
-version=0.5.0-r1
+version=0.6.0-r1
 mkdir -p dist
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
@@ -23,7 +23,8 @@ for name in mesh-agent mesh-controller luci-app-mesh mesh-sync; do
         install -Dm755 "$src/$name" "$root/usr/bin/$name"
         install -Dm755 "$src/meshmon" "$root/etc/init.d/meshmon" ;;
       mesh-sync)
-        deps="$deps ucode-mod-uci ucode-mod-ubus dropbear ubus"
+        deps="$deps ucode-mod-uci ucode-mod-ubus ucode-mod-socket ucode-mod-digest dropbear ubus"
+        install -Dm600 "$src/pair.uc" "$root/usr/share/mesh-sync/pair.uc"
         install -Dm755 "$src/mesh-sync" "$root/usr/bin/mesh-sync"
         install -Dm755 "$src/init" "$root/etc/init.d/meshsync"
         install -Dm600 "$src/main.uc" "$root/usr/share/mesh-sync/main.uc" ;;

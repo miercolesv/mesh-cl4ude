@@ -1,5 +1,7 @@
 # 0.5.0 · One-client roaming trial and radio advice
 
+**Upgrading an existing mesh to 0.6.0?** Use the [controller-first instructions](DISCOVERY.md#upgrade-existing-nodes) for the new dependencies and startup order.
+
 **Installation keeps shadow mode and existing steering settings.** The active path is an operator-run experiment for an isolated pair. No scheduled task or dashboard control starts it. Get a baseline with [the existing walk test](HANDOUT.md) and keep usteer enabled on the home network. Never run the voluntary trial while another service controls the test radios.
 
 ## Upgrade from 0.4.0
@@ -12,14 +14,14 @@ Use wired administration. Check that mesh-sync status is verified and no profile
 $Flint = "192.168.1.1"
 $Hall = "192.168.1.2"
 $Floor1 = "192.168.1.3"
-scp -O mesh-sync-0.5.0-r1.apk luci-app-mesh-0.5.0-r1.apk "root@${Flint}:/tmp/"
+scp -O mesh-sync-0.6.0-r1.apk luci-app-mesh-0.6.0-r1.apk "root@${Flint}:/tmp/"
 if ($LASTEXITCODE) { throw "Copy failed" }
-ssh "root@$Flint" "apk add --allow-untrusted /tmp/mesh-sync-0.5.0-r1.apk /tmp/luci-app-mesh-0.5.0-r1.apk && /etc/init.d/meshsync restart && /etc/init.d/rpcd restart"
+ssh "root@$Flint" "apk add --allow-untrusted /tmp/mesh-sync-0.6.0-r1.apk /tmp/luci-app-mesh-0.6.0-r1.apk && /etc/init.d/meshsync restart && /etc/init.d/rpcd restart"
 if ($LASTEXITCODE) { throw "Controller upgrade failed" }
 foreach ($AP in @($Hall,$Floor1)) {
-    scp -O mesh-sync-0.5.0-r1.apk "root@${AP}:/tmp/"
+    scp -O mesh-sync-0.6.0-r1.apk "root@${AP}:/tmp/"
     if ($LASTEXITCODE) { throw "Copy failed" }
-    ssh "root@$AP" "apk add --allow-untrusted /tmp/mesh-sync-0.5.0-r1.apk && /etc/init.d/meshsync restart"
+    ssh "root@$AP" "apk add --allow-untrusted /tmp/mesh-sync-0.6.0-r1.apk && /etc/init.d/meshsync restart"
     if ($LASTEXITCODE) { throw "AP upgrade failed" }
 }
 ```

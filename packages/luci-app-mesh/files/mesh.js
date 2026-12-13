@@ -229,7 +229,7 @@ return view.extend({
             }
             const n = nodes.find(item => item.id === selected) || nodes[0];
             selected = n.id;
-            content.append(table(['Access point', 'Wired path', 'Uplink', 'Status', 'SSID sync', 'Alerts'],
+            content.append(table(['Access point', 'Configured path', 'Uplink', 'Status', 'SSID sync', 'Alerts'],
                 nodes.map(item => {
                     const b = el('button', 'cbi-button ' + (item === n ? 'cbi-button-action' : 'cbi-button-neutral'), item.label);
                     b.type = 'button';
@@ -242,6 +242,17 @@ return view.extend({
                         item.sync ? 'r' + item.sync.revision + ' · ' + item.sync.state + ' · ' + item.sync.age + 's ago' : null,
                         alerts(item)];
                 })));
+            const observed = nodes.filter(item => item.observed);
+            if (observed.length) {
+                content.append(el('h3', '', 'Learned wired paths'),
+                    el('p', 'cbi-section-descr', 'Inferred from recent Ethernet forwarding records. Intermediate switches may be invisible. Saved wiring stays unchanged.'),
+                    table(['Access point', 'Upstream AP', 'Upstream port', 'AP port', 'Evidence'],
+                        observed.map(item => {
+                            const o = item.observed;
+                            return [item.label, nodes.find(x => x.id === o.parent)?.label ?? '—',
+                                o.parent_port ?? '—', o.port ?? '—', o.mismatch ? 'Inferred · check saved wiring' : o.state];
+                        })));
+            }
             content.append(el('h3', '', n.label));
             if (!n.radios) {
                 content.append(el('p', '', n.state === 'stale' ? 'No fresh telemetry.' : 'Waiting for first sample.'));

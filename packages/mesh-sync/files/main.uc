@@ -412,9 +412,19 @@ function candidate(data, d) {
     return { id, host, parent:data.parent, label:data.label || id, port:data.port };
 }
 
+function pairing() {
+    return loadfile('/usr/share/mesh-sync/pair.uc')()({
+        cfg, idRE, run, ensure, write, read, save, now, valid
+    });
+}
 function web(d, list) {
     let a = job.action, data = job.data;
     ensure(data.revision === d.revision, 'revision-changed');
+    if (a === 'discover' || a === 'close') {
+        fs.unlink(run + 'window');
+        if (a === 'discover') save(run + 'window', { token:uuid(), until:now()+180 });
+        return { state:a === 'discover' ? 'searching' : 'closed' };
+    }
     if (a == 'rollback') {
         ensure(d.previous, 'no-previous-profile');
         d = advance(d, d.previous, 'rollback');
@@ -427,6 +437,10 @@ function web(d, list) {
         let p = d.profile, peer = null, checks = [];
         if (a == 'probe') {
             peer = candidate(data, d);
+            if (data.session != null) {
+                ensure(!uci.cursor().get('meshmon',peer.id),'node-conflict');
+                pairing().pair(peer,data);
+            }
             // Never disclose the shared credential before explicit enrollment.
             let r = checkPeer(peer, d, { ssid:'mesh-check', encryption:'psk2', key:'probe-only' });
             ensure(r.state == 'ready' && length(r.targets), 'check-pairing');
@@ -623,6 +637,18 @@ try {
         exit(0);
     }
     ensure(length(boot) && valid(cfg?.id, idRE), 'configure-local-id');
+    if (cmd === 'pair') {
+        ensure(cfg.controller != '1' && length(ARGV) === 1,'ap-only');
+        acquire('pair');
+        inspect({});
+        pairing().offer();
+        exit(0);
+    }
+    if (cmd === 'discovery-loop') {
+        ensure(cfg.controller == '1','controller-only');
+        pairing().listen();
+        exit(0);
+    }
     if (cmd === 'trial-radios') {
         let bus = require('ubus').connect();
         let radios = bus.call('network.wireless', 'status', {});

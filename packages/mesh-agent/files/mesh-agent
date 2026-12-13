@@ -47,6 +47,40 @@ function observations(bss, managed, get) {
     return { available:type(clients) == 'object', radios, stations };
 }
 
+// Linux bridge FDB entries are 16 bytes, with the ageing timer in
+// centiseconds. Keep only recent wired entries, never local or Wi-Fi MACs.
+function wired(get, links) {
+    let dev = get('network.interface.lan', 'status')?.device;
+    if (!dev || !match(dev, /^[a-zA-Z0-9_.-]{1,15}$/)) return null;
+    let base = '/sys/class/net/' + dev + '/';
+    let mac = lc(trim(fs.readfile(base + 'address') || ''));
+    if (!match(mac, /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/)) return null;
+    let ports = {}, learned = [];
+    for (let link in links) {
+        if (!link.carrier) continue;
+        let port = trim(fs.readfile(base + 'brif/' + link.dev + '/port_no') || '');
+        if (match(port, /^0x[0-9a-f]+$/)) ports[hex(substr(port,2))] = link.dev;
+    }
+    let file = fs.open(base + 'brforward','r');
+    if (!file) return { mac, learned };
+    for (let page = 0; page < 4 && length(learned) < 128; page++) {
+        let buf = file.read(4096);
+        if (!buf) break;
+        for (let i = 0; i+16 <= length(buf) && length(learned) < 128; i += 16) {
+            let port = ports[ord(buf,i+6) + 256*ord(buf,i+12)];
+            if (!port || ord(buf,i+7) || (ord(buf,i) & 1)) continue;
+            // All current targets are little endian.
+            let age = ord(buf,i+8) + 256*ord(buf,i+9);
+            if (ord(buf,i+10) || ord(buf,i+11) || age > 2000) continue;
+            let bytes = [];
+            for (let k=0; k<6; k++) push(bytes, sprintf('%02x', ord(buf,i+k)));
+            push(learned, { mac:join(':',bytes), port });
+        }
+    }
+    file.close();
+    return { mac, learned };
+}
+
 function snapshot() {
     const now = clock(true);
     const data = { board: null, release: null, links: [], bss: [], warnings: [] };
@@ -155,6 +189,16 @@ function snapshot() {
                 }
                 data.roam = observations(data.bss, managed, get);
                 version = 2;
+            }
+        } catch (e) {}
+    }
+    if (stream) {
+        try {
+            let bridge = wired(get, data.links);
+            if (bridge) {
+                data.bridge = bridge;
+                if (version == 1) data.roam = null;
+                version = 3;
             }
         } catch (e) {}
     }

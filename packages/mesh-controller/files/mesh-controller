@@ -37,13 +37,13 @@ function unique(seen, value) {
 
 function validate(e) {
     shape(e, 'v kind node_id boot_id seq age_ms data');
-    check((e.v === 1 || e.v === 2) && e.kind === 'snapshot', 'version or kind');
+    check((e.v === 1 || e.v === 2 || e.v === 3) && e.kind === 'snapshot', 'version or kind');
     name(e.node_id, /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$/);
     name(e.boot_id, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
     number(e.seq, 0, 9007199254740991, 'seq');
     number(e.age_ms, 0, 86400000, 'age_ms');
     let d = e.data;
-    shape(d, 'board release links bss warnings' + (e.v === 2 ? ' roam' : ''));
+    shape(d, 'board release links bss warnings' + (e.v >= 2 ? ' roam' : '') + (e.v === 3 ? ' bridge' : ''));
     text(d.board, 128, 'board');
     text(d.release, 64, 'release');
     list(d.warnings, 128);
@@ -91,7 +91,18 @@ function validate(e) {
                 optional(c[key], 0, 9007199254740991, key);
         }
     }
-    if (e.v === 2) {
+    if (e.v === 3) {
+        shape(d.bridge, 'mac learned');
+        name(d.bridge.mac, MAC);
+        list(d.bridge.learned, 128);
+        for (let item in d.bridge.learned) {
+            shape(item, 'mac port');
+            name(item.mac, MAC);
+            name(item.port, DEV);
+            check(links[item.port], 'unknown bridge port');
+        }
+    }
+    if (e.v === 2 || (e.v === 3 && d.roam !== null)) {
         let r = d.roam, radios = {}, stations = {};
         shape(r, 'available radios stations');
         check(type(r.available) == 'bool', 'usteer');
@@ -172,7 +183,7 @@ function kbps(raw, release) {
 }
 
 function roaming(e, result) {
-    if (e.v != 2) return null;
+    if (!e.data.roam) return null;
     let desired;
     try { desired = json(fs.readfile('/etc/mesh-sync/desired.json')); } catch (err) { return null; }
     if (!desired?.revision) return null;
@@ -231,7 +242,7 @@ function publish(e, result) {
     if (length(history) > 30) shift(history);
     let path = '/var/run/meshmon/' + id + '.json';
     let body = sprintf('%J', { seen:clock(true)[0], board:e.data.board,
-        release:e.data.release, clients, history, radios, weak, roam:roaming(e, result),
+        release:e.data.release, bridge:e.data.bridge, clients, history, radios, weak, roam:roaming(e, result),
         warnings:result.warnings, links:result.links });
     check(fs.writefile(path + '.tmp', body) == length(body) &&
         fs.rename(path + '.tmp', path), 'cache write');

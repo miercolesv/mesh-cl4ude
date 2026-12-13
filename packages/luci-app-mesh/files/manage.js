@@ -64,7 +64,7 @@ return view.extend({
     render() {
         const root = el('div'), content = el('div'), message = el('div');
         root.append(el('h2', '', 'Mesh Wi-Fi'), message, content);
-        let model, status, busy = false;
+        let model, status, updateDiscovery, busy = false;
         function notify(text, error) {
             message.replaceChildren(el('p', error ? 'alert-message error' : 'alert-message notice', text));
         }
@@ -85,6 +85,7 @@ return view.extend({
                     notify('Revision changed. Reload this page before submitting edits.', true);
                 }
                 report(data);
+                updateDiscovery(data.discovery);
             } catch (e) { notify('Cannot read the controller. Check mesh-sync initialization and permissions.', true); }
         }
         async function run(action, data) {
@@ -96,13 +97,17 @@ return view.extend({
             try {
                 const request = submit(action, JSON.stringify({ ...data, revision:model.revision }));
                 delete data.key;
+                delete data.code;
                 const response = await request;
                 if (!response.id) throw Error(response.error || 'Request rejected');
                 for (let i = 0; i < 300; i++) {
                     await new Promise(resolve => setTimeout(resolve, 1000));
                     const r = await result(response.id);
                     if (r.state === 'running') continue;
-                    if (r.state === 'review') {
+                    if (r.state === 'searching' || r.state === 'closed') {
+                        await refresh(false);
+                        notify(r.state === 'searching' ? 'Waiting for AP advertisements…' : 'Discovery stopped.');
+                    } else if (r.state === 'review') {
                         notify('Review the selected interfaces before continuing.');
                         review(action, data, r);
                     } else if (['verified','incomplete'].includes(r.state)) {
@@ -120,6 +125,7 @@ return view.extend({
             finally {
                 busy = false;
                 buttons.forEach(b => b.disabled = false);
+                if (action === 'discover' || action === 'probe') await refresh(false);
             }
         }
         function confirm(title, text, table, action, data) {
@@ -178,25 +184,78 @@ return view.extend({
             history.append(grid(['Revision', 'Action', 'SSID', 'Encryption', 'Time'],
                 model.history.slice().reverse().map(h => [h.revision, h.action, h.ssid, h.encryption,
                     h.timestamp ? new Date(h.timestamp * 1000).toLocaleString() : null])));
+            const discovery = section(content, 'Discover wired access points',
+                'Open a three-minute window, then run mesh-sync pair on the new AP. Its local ID, Wi-Fi targets and receiver must already be configured. Use trusted HTTPS.');
+            const toggle = button('Start discovery', 'action', () => run(open ? 'close' : 'discover', {}));
+            const timer = el('p'), peers = el('p'), list = el('div');
+            let open = false, session = null;
+            discovery.append(peers, toggle, timer, list);
             const pair = section(content, 'Enroll an access point',
-                'Choose a monitored AP or enter a new paired AP. Install the agent and receiver, verify SSH host keys and select local Wi-Fi targets first.');
+                'Select a discovered AP above or check an already paired AP. Confirm its address and wiring before enrollment.');
             const options = model.nodes.filter(n => !n.enrolled);
             const pick = field(pair, 'candidate', 'Access point', '', [['','New paired AP'], ...options.map(n => [n.id,n.label])]);
             const id = field(pair, 'id', 'Node ID'), host = field(pair, 'host', 'Hostname or IPv4'),
                 label = field(pair, 'label', 'Display name'),
                 parent = field(pair, 'parent', 'Wired parent', model.controller, model.nodes.map(n => [n.id,n.label])),
                 port = field(pair, 'port', 'AP uplink port');
-            pick.onchange = () => {
-                const n = options.find(n => n.id === pick.value);
+            const code = field(pair, 'code', 'One-time pairing code');
+            code.type = 'password';
+            code.autocomplete = 'off';
+            const codeRow = code.closest('.cbi-value');
+            codeRow.remove();
+            const enroll = el('div', 'cbi-page-actions');
+            const checkAP = button('Check AP', 'action', () => {
+                const data = { id:id.value, host:host.value, label:label.value, parent:parent.value, port:port.value };
+                if (session) {
+                    if (!/^[a-f0-9]{32}$/.test(code.value.trim())) return notify('Paste the one-time code from this AP.', true);
+                    data.code = code.value.trim();
+                    data.session = session;
+                    code.value = '';
+                }
+                run('probe', data);
+            });
+            function choose(candidate) {
+                session = candidate?.session || null;
+                code.value = '';
+                if (session) enroll.before(codeRow);
+                else codeRow.remove();
+                checkAP.textContent = session ? 'Pair and check AP' : 'Check AP';
                 for (const [k, input] of Object.entries({id, host, label, parent, port})) {
-                    input.value = n?.[k] || (k === 'parent' ? model.controller : '');
-                    input.disabled = !!n;
+                    input.value = candidate?.[k] || (k === 'parent' ? model.controller : '');
+                    input.disabled = !!candidate && (!session || k === 'id' || k === 'host');
+                }
+            }
+            pick.onchange = () => choose(options.find(n => n.id === pick.value));
+            updateDiscovery = d => {
+                const hints = (d?.hints || []).map(ip => {
+                    const known = model.nodes.find(n => n.host === ip);
+                    return known ? ip + ' (' + known.label + ')' : ip;
+                });
+                peers.textContent = hints.length ? 'Seen by usteer · ' + hints.join(', ') : 'No IPv4 peers reported by usteer.';
+                open = !!d?.seconds;
+                toggle.textContent = open ? 'Stop discovery' : 'Start discovery';
+                timer.textContent = open ? d.seconds + 's remaining · ' + d.offers.length + ' advertising' : '';
+                list.replaceChildren();
+                if (open) for (const item of d.offers) {
+                    const b = button(item.id + ' · ' + item.host, 'neutral', () => {
+                        pick.value = '';
+                        choose(item);
+                        code.focus();
+                        notify('Match the ID and address on the AP. Pairing installs restricted keys. Wi-Fi sync needs separate enrollment.');
+                    });
+                    b.disabled = busy || model.nodes.some(n => n.id === item.id || n.host === item.host);
+                    list.append(b, ' ');
+                }
+                if (session && (!open || !d.offers.some(x => x.session === session))) {
+                    session = null;
+                    code.value = '';
+                    codeRow.remove();
+                    id.disabled = host.disabled = false;
+                    checkAP.textContent = 'Check AP';
+                    if (!busy) notify('Offer ended. Start discovery again to pair, or check an already paired AP.');
                 }
             };
-            const enroll = el('div', 'cbi-page-actions');
-            enroll.append(button('Check AP', 'action', () => run('probe', {
-                id:id.value, host:host.value, label:label.value, parent:parent.value, port:port.value
-            })));
+            enroll.append(checkAP);
             pair.append(enroll);
         }
         poll.add(() => refresh(false), 5);

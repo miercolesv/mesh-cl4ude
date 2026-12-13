@@ -238,7 +238,8 @@ exec "$d/exec" receive
         d = self.base / 'flint'
         code = (SRC.parents[2] / 'luci-app-mesh/files/meshsync').read_text()
         script = d / 'rpc.uc'
-        script.write_text(code.replace('/var/run/mesh-sync/', str(d)+'/run/')
+        script.write_text(code.replace("require('ubus').connect()", "({call:()=>({'192.0.2.55':{},'not-ip':{},'256.1.1.1':{}})})")
+                          .replace('/var/run/mesh-sync/', str(d)+'/run/')
                           .replace('/etc/mesh-sync/', str(d)+'/data/')
                           .replace('uci.cursor()', f"uci.cursor('{d}', '{d}/delta')")
                           .replace('return { meshsync:', 'let api = { meshsync:') +
@@ -256,6 +257,22 @@ exec "$d/exec" receive
         self.assertEqual(self.rpc('result', id=queued['id'])['state'], 'running')
         self.call('web')
         return self.rpc('result', id=queued['id'])
+
+    def test_discovery_window(self):
+        self.assertEqual(self.web('discover',0)['state'],'searching')
+        d = self.base/'flint/run'
+        w = json.loads((d/'window').read_text())
+        self.assertGreater(self.rpc('summary')['discovery']['seconds'],0)
+        self.assertEqual(self.rpc('summary')['discovery']['hints'],['192.0.2.55'])
+        offer = dict(session='abcd',host='192.0.2.5',id='attic')
+        (d/'offers').write_text(json.dumps(dict(token=w['token'],items=[
+            dict(offer,key='private-field',proof='ignored',seen=w['until']-180),
+            dict(offer,id='gone',seen=w['until']-240)])))
+        self.assertEqual(self.rpc('summary')['discovery']['offers'],[offer])
+        self.assertEqual(self.web('close',0)['state'],'closed')
+        self.assertEqual(self.rpc('summary')['discovery']['offers'],[])
+        self.assertEqual(self.web('discover',0)['state'],'searching')
+        self.assertEqual(self.rpc('summary')['discovery']['offers'],[])
 
     def test_ui_rollout(self):
         self.assertEqual(self.rpc('summary')['revision'], 0)

@@ -1,5 +1,7 @@
 # mesh-code
 
+**[0.6.0 · Upgrade, discover and pair APs](docs/DISCOVERY.md)** · Native LuCI discovery, one-time pairing and learned wired paths. Upgrade the Flint first. Existing APs keep their keys.
+
 **[0.5.0 · Voluntary roaming trial and radio advice](docs/TRIAL.md)** — isolated one-client test, measured packet gaps, and native LuCI channel comparisons. Installation leaves normal roaming in shadow mode.
 
 **[Home mesh handout](docs/HANDOUT.md)** · Deployment status, AP layout, upgrade checklist, walk-test worksheet and recovery steps.
@@ -12,7 +14,7 @@ Wi-Fi and Ethernet monitoring with optional SSID synchronization for vanilla Ope
 
 **[Use native LuCI management](docs/LUCI.md)** for profile preview, apply, rollback, revision history, trusted AP enrollment and the combined client list.
 
-**[Enable centralized SSID sync](docs/SYNC.md)** to publish one profile from the Flint, check a first AP, recover unconfirmed changes and catch up after reconnect. Existing monitoring keys remain read-only. You explicitly select targets and provision a separate restricted sync key. Use a wired management session for changes.
+**[Enable centralized SSID sync](docs/SYNC.md)** to publish one profile from the Flint, check a first AP, recover unconfirmed changes and catch up after reconnect. Existing monitoring keys remain read-only. You explicitly select targets. Pairing provisions a separate restricted sync key. Use a wired management session for changes.
 
 ## Try it without hardware
 
@@ -79,6 +81,6 @@ Tests require Python 3.9+ and ucode with fs. Set `UCODE` to an alternate executa
 
 See the [snapshot contract](docs/SNAPSHOT.md) for units, rejection rules and limits. Next steps are checking real board capabilities, comparing driver counters with hostapd data and measuring resource use. Autonomous steering remains future work. The isolated trial requires local authorization on both APs.
 
-The sync integration suite requires ucode-mod-uci. It runs the production transaction code against temporary UCI files, with simulated SSH, hostapd and netifd. Check for skipped tests on host builds without libuci.
+Pairing tests use ucode-mod-socket, ucode-mod-digest, ssh-keygen, and broadcast confined to loopback. The sync integration suite requires ucode-mod-uci. It runs the production transaction code against temporary UCI files, with simulated SSH, hostapd and netifd. Check for skipped tests on host builds without libuci.
 
 Set `LUCI_THEME` to an extracted LuCI theme directory containing cascade.css and mobile.css when generating a styled offline preview. With Python Playwright and Chromium installed, run `python3 tools/check-ui.py` after generating the preview. Set `CHROMIUM` to select an alternate browser binary. The preview uses simulated RPC responses and does not contact a router.

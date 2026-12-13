@@ -67,6 +67,8 @@ const meta = {ssid:'Home', encryption:'psk2+ccmp',revision:2,canary:'floor1',con
         {revision:2,action:'publish',ssid:'Home',encryption:'psk2+ccmp'}]};
 for (const n of nodes) Object.assign(n,{enrolled:n.id!=='attic',host:n.id+'.lan',
     sync:n.id==='attic'?null:{revision:2,state:'verified',age:4}});
+nodes[1].observed = {state:'inferred',parent:'flint',parent_port:'lan1',port:'eth0',mismatch:true};
+let discovery = {seconds:0,offers:[],hints:['192.0.2.34']};
 const modal=document.querySelector('#modal');
 const ui={showModal(title,items){modal.replaceChildren(...items)},hideModal(){modal.replaceChildren()}};
 let pending;
@@ -77,10 +79,14 @@ const rpc={declare:({method})=>async(...args)=>{
         clients:[{mac:'02:00:00:00:01:0c',source:'flint',signal:-79,baseline:'IDLE',
             to:'floor1',gain:9,reason:'would suggest'}],
         history:[{at:50,mac:'02:00:00:00:01:0d',kind:'association changed',from:'floor1',to:'flint'}]};
-    if(method==='summary')return {...meta,nodes:nodes.map(n=>({...n,...n.sync}))};
+    if(method==='summary')return {...meta,discovery,nodes:nodes.map(n=>({...n,...n.sync}))};
     if(method==='submit'){
         const [action,raw]=args,data=JSON.parse(raw);
-        if(['preview','probe'].includes(action)) {
+        if(action==='discover'){
+            discovery={seconds:180,offers:[{id:'newap',host:'192.0.2.34',session:'fixture'}]};
+            pending={state:'searching'};
+        }else if(['preview','probe'].includes(action)) {
+            discovery={seconds:0,offers:[]};
             pending={state:'review',token:'sample',key_changed:!!data.key,checks:[
                 {id:data.id||'floor1',state:'ready',targets:['main'],changed:['main']}]};
         }else pending={state:'verified'};

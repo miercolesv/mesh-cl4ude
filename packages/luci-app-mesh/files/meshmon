@@ -25,7 +25,65 @@ function uplink(n, cfg) {
     else n.uplink = selected.speed_mbps < n.min_mbps ? 'slow' : 'ok';
 }
 
+// Infer a path through managed bridges only. A shared switch can be invisible.
+// A port that learned a peer's MAC proves reachability, never direct cabling.
+function paths(nodes, bridges, root) {
+    if (!root || !bridges[root]) return;
+    let owners = {}, via = {}, conflicts = {};
+    for (let id, b in bridges) {
+        if (owners[b.mac]) conflicts[b.mac] = true;
+        owners[b.mac] = id;
+        via[id] = {};
+    }
+    for (let id, b in bridges) {
+        if (conflicts[b.mac]) continue;
+        for (let item in b.learned) {
+            let peer = owners[item.mac];
+            if (!peer || peer === id || conflicts[item.mac]) continue;
+            let old = via[id][peer];
+            via[id][peer] = old === null || old === item.port ? item.port : false;
+        }
+    }
+    function transit(mid, dst) {
+        return via[mid][root] && via[mid][dst] && via[mid][root] !== via[mid][dst];
+    }
+    for (let n in nodes) {
+        let id = n.id;
+        if (id === root) continue;
+        let down = via[root][id], up = via[id]?.[root];
+        n.observed = { state:'unknown' };
+        if (!down || !up) continue;
+        let peers = [], chain = [], ambiguous = false;
+        for (let other, port in via[root]) {
+            if (other === id || port !== down) continue;
+            push(peers, other);
+            if (transit(other,id)) push(chain, other);
+            if (!via[other][root] || (transit(other,id) && transit(id,other)))
+                ambiguous = true;
+        }
+        let parent = root;
+        if (length(chain)) {
+            // The nearest ancestor must itself be downstream of every other one.
+            let nearest = filter(chain, a => !length(filter(chain,
+                b => a !== b && (!transit(b,a) || transit(a,b)))));
+            if (length(nearest) !== 1) ambiguous = true;
+            else parent = nearest[0];
+        } else {
+            for (let other in peers)
+                if (!transit(id,other)) ambiguous = true;
+            if (n.parent && n.parent !== root && !via[root][n.parent]) ambiguous = true;
+        }
+        if (ambiguous || (parent !== root && via[id][parent] && via[id][parent] !== up)) {
+            n.observed = { state:'ambiguous', port:up, root_port:down };
+            continue;
+        }
+        n.observed = { state:'inferred', parent, parent_port:via[parent][id], port:up,
+            mismatch:!!((n.parent && n.parent !== parent) || (n.port && n.port !== up)) };
+    }
+}
+
 function status() {
+    let bridges = {}, roots = [];
     let nodes = [], now = clock(true)[0];
     let cursor = require('uci').cursor();
     cursor.foreach('meshmon', 'node', function(cfg) {
@@ -34,6 +92,7 @@ function status() {
         let n = { id, label:cfg.label || id, parent:cfg.parent || null,
             port:cfg.port || null, state:'waiting', age:null };
         push(nodes, n);
+        if (cfg.host === 'local') push(roots,id);
         if (cfg.sync == '1' || cfg.host === 'local') {
             try {
                 let info = json(fs.readfile('/var/run/mesh-sync/' + id + '.json'));
@@ -54,9 +113,11 @@ function status() {
             }
             n.state = length(s.warnings) ? 'partial' : 'online';
             for (let k in ['clients','links','history','radios','warnings','weak']) n[k] = s[k];
+            if (n.age < 15 && s.bridge) bridges[id] = s.bridge;
             uplink(n, cfg);
         } catch (e) {}
     });
+    if (length(roots) === 1) paths(nodes, bridges, roots[0]);
     return { nodes };
 }
 

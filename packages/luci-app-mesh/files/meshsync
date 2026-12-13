@@ -7,6 +7,24 @@ function read(path) {
     let raw = fs.readfile(path);
     return raw ? json(raw) : null;
 }
+// Passive hints only. Host addresses are untrusted, may use another alias
+// for an enrolled node, and are never used as SSH targets automatically.
+function hints() {
+    let out = [], bus;
+    try {
+        bus = require('ubus').connect();
+        let hosts = bus.call('usteer','remote_hosts',{});
+        for (let ip, info in (hosts || {})) {
+            if (length(out) >= 32) break;
+            if (!match(ip,/^([0-9]{1,3}\.){3}[0-9]{1,3}$/) ||
+                length(filter(split(ip,'.'),p=>int(p)>255))) continue;
+            push(out,ip);
+        }
+    } catch (e) {}
+    try { bus.disconnect(); } catch (e) {}
+    return out;
+}
+
 function summary() {
     let c = uci.cursor(), cfg = c.get_all('meshsync', 'local');
     if (cfg?.controller != '1') return { error:'controller-only' };
@@ -27,13 +45,22 @@ function summary() {
             action:h.action, timestamp:h.timestamp });
     if (!length(history)) push(history, { revision:d.revision, ssid:d.profile.ssid,
         encryption:d.profile.encryption, action:'baseline' });
-    return { revision:d.revision, ssid:d.profile.ssid, encryption:d.profile.encryption,
+    let w = read(run+'window'), discovery = { seconds:0, offers:[], hints:hints() };
+    if (w && w.until > now) {
+        discovery.seconds = w.until-now;
+        let list = read(run+'offers');
+        if (list?.token === w.token)
+            for (let x in list.items)
+                if (x.seen+12>now)
+                    push(discovery.offers,{session:x.session, id:x.id, host:x.host});
+    }
+    return { discovery, revision:d.revision, ssid:d.profile.ssid, encryption:d.profile.encryption,
         previous:d.previous ? { ssid:d.previous.ssid, encryption:d.previous.encryption } : null,
         controller:cfg.id, canary:cfg.canary, nodes, history, busy:!!fs.stat(run + 'queue') };
 }
 function submit(req) {
     let args = req.args;
-    if (index(['preview','publish','rollback','probe','enroll'], args.action) < 0 ||
+    if (index(['preview','publish','rollback','probe','enroll','discover','close'], args.action) < 0 ||
         type(args.payload) != 'string' || length(args.payload) > 2048) return { error:'invalid-input' };
     let data;
     try { data = json(args.payload); } catch (e) { return { error:'invalid-input' }; }
