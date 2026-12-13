@@ -132,26 +132,49 @@ function reduce(e) {
 const watch = ARGV[0] === 'watch';
 const id = ARGV[1], host = ARGV[2];
 let history = [], lastBoot, accepted = 0;
+// The v1 agent passes through hostapd rates. OpenWrt 25.12.6
+// multiplies the driver's kbit/s values by 100 in hostapd ubus.c.
+function kbps(raw, release) {
+    if (raw == null) return null;
+    return release === '25.12.6' ? int(raw / 100) : raw;
+}
+
 function publish(e, result) {
     if (lastBoot != e.boot_id) history = [];
     lastBoot = e.boot_id;
-    let clients = [], busy = {};
+    let clients = [], busy = {}, radios = [], groups = {}, weak = 0;
     for (let i = 0; i < length(result.radios); i++) {
         let r = result.radios[i], b = e.data.bss[i];
-        r.channel = b.channel;
-        r.noise_dbm = b.survey?.noise_dbm;
-        busy[r.dev] = r.busy_pct;
+        // Co-channel APs on independent PHYs must stay separate.
+        let key = (b.phy ? 'phy:' + b.phy : 'dev:' + b.dev) + ':' + b.frequency_mhz;
+        let group = groups[key];
+        if (!group) {
+            group = groups[key] = { dev:b.dev, devices:[], phy:b.phy,
+                frequency_mhz:b.frequency_mhz, channel:b.channel, associated:0,
+                busy_pct:null, noise_dbm:null };
+            push(radios, group);
+        }
+        push(group.devices, b.dev);
+        group.busy_pct ??= r.busy_pct;
+        group.noise_dbm ??= b.survey?.noise_dbm;
+        group.channel ??= b.channel;
+        if (r.associated == null) group.associated = null;
+        else if (group.associated != null) group.associated += r.associated;
+        busy[group.dev] = group.busy_pct;
         for (let c in (b.clients || [])) {
-            if (length(clients) >= 64) break;
-            push(clients, { dev:r.dev, mac:c.mac, signal_dbm:c.signal_dbm,
-                tx_kbps:c.tx_kbps, rx_kbps:c.rx_kbps });
+            let low = c.signal_dbm != null && c.signal_dbm <= -75;
+            if (low) weak++;
+            if (length(clients) >= 64) continue;
+            push(clients, { dev:r.dev, mac:c.mac, signal_dbm:c.signal_dbm, weak:low,
+                tx_kbps:kbps(c.tx_kbps, e.data.release),
+                rx_kbps:kbps(c.rx_kbps, e.data.release) });
         }
     }
     push(history, busy);
     if (length(history) > 30) shift(history);
     let path = '/var/run/meshmon/' + id + '.json';
     let body = sprintf('%J', { seen:clock(true)[0], board:e.data.board,
-        release:e.data.release, clients, history, radios:result.radios,
+        release:e.data.release, clients, history, radios, weak,
         warnings:result.warnings, links:result.links });
     check(fs.writefile(path + '.tmp', body) == length(body) &&
         fs.rename(path + '.tmp', path), 'cache write');

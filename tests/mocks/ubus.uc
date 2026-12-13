@@ -10,7 +10,7 @@ return { connect: () => ({
         if (method == 'get_clients' && obj == 'hostapd.phy1-ap0')
             return {freq:5180,clients:{
                 '02:00:00:00:01:0C':{assoc:true,authorized:true,signal:4294967231,
-                    rate:{tx:720600,rx:600500},bytes:{tx:1024,rx:512},signature:'PRIVATE'},
+                    rate:{tx:72060000,rx:60050000},bytes:{tx:1024,rx:512},signature:'PRIVATE'},
                 '02:00:00:00:01:0d':{assoc:false}
             }};
         if (method == 'get_clients') return null;

@@ -51,6 +51,20 @@ function speed(link) {
     return link && link.carrier === false ? 'Down' : value(link && link.speed_mbps, ' Mbps');
 }
 
+function utilization(pct) {
+    return pct == null ? '—' : pct.toFixed(1) + '% busy';
+}
+
+function alerts(n, container) {
+    if (!n.radios) return;
+    const messages = [];
+    if (n.uplink === 'slow') messages.push('Uplink below ' + n.min_mbps + ' Mbps');
+    if (n.uplink === 'down') messages.push('Uplink down');
+    if (n.uplink === 'unmapped') messages.push('Check uplink port');
+    if (n.weak) messages.push(n.weak + ' weak signal' + (n.weak === 1 ? '' : 's') + ' (≤ −75 dBm)');
+    if (messages.length) container.append(el('div', 'mm-pill partial', messages.join(' · ')));
+}
+
 function detail(n, panel) {
     panel.replaceChildren(el('div', 'mm-title', n.label),
         el('div', 'mm-sub', [n.board, n.release && 'OpenWrt ' + n.release].filter(Boolean).join(' · ')));
@@ -58,22 +72,23 @@ function detail(n, panel) {
         panel.append(el('p', '', n.state === 'stale' ? 'No fresh telemetry. Check the uplink and SSH session.' : 'Waiting for first sample.'));
         return;
     }
+    alerts(n, panel);
     function section(title) {
         panel.append(el('div', 'mm-section mm-label', title));
     }
     for (const r of n.radios) {
-        section(r.dev);
+        section((r.devices || [r.dev]).join(' · '));
         row(panel, r.frequency_mhz + ' MHz · Ch ' + value(r.channel, ''), value(r.noise_dbm, ' dBm noise'));
         const chart = el('div', 'mm-chart');
         for (const sample of n.history) {
             const pct = sample[r.dev];
             const bar = el('div', 'mm-bar');
             bar.style.height = pct == null ? '0' : Math.max(2, pct) + '%';
-            bar.title = value(pct, '% busy');
+            bar.title = utilization(pct);
             chart.append(bar);
         }
         if (n.history.some(sample => sample[r.dev] != null)) panel.append(chart);
-        row(panel, 'Busy ' + value(r.busy_pct, '%'), value(r.associated, ' associated'));
+        row(panel, utilization(r.busy_pct), value(r.associated, ' associated'));
     }
     section('Ethernet');
     for (const l of n.links) row(panel, l.dev, speed(l) + (l.duplex ? ' · ' + l.duplex : ''));
@@ -81,7 +96,7 @@ function detail(n, panel) {
     panel.append(el('div', 'mm-sub', 'Up to 64 per AP · AP transmit / receive rates in Mbps'));
     const rate = kbps => kbps == null ? '—' : (kbps / 1000).toFixed(1);
     for (const c of n.clients) {
-        row(panel, c.mac, value(c.signal_dbm, ' dBm'));
+        row(panel, c.mac, (c.weak ? 'Weak · ' : '') + value(c.signal_dbm, ' dBm'));
         row(panel, c.dev, rate(c.tx_kbps) + ' / ' + rate(c.rx_kbps));
     }
     if (n.warnings.length) {
@@ -125,10 +140,11 @@ return view.extend({
                 line.append(el('span', 'mm-label', n.label), el('span', 'mm-pill ' + n.state, n.state));
                 card.append(line);
                 const link = (n.links || []).find(l => l.dev === n.port);
-                const path = n.parent ? n.parent + ' → ' + (n.port || 'port unset') + ' · ' + speed(link) : 'Root';
+                const path = n.parent ? n.parent + ' → ' + (n.port || 'port unset') + (n.inferred ? ' (inferred)' : '') + ' · ' + speed(link) : 'Root';
                 row(card, (invalid ? 'Check parent · ' : '') + path, value(n.age, 's ago'));
                 for (const r of n.radios || [])
-                    row(card, r.frequency_mhz + ' MHz', value(r.associated, r.associated === 1 ? ' client' : ' clients') + ' · ' + value(r.busy_pct, '% busy'));
+                    row(card, r.frequency_mhz + ' MHz', value(r.associated, r.associated === 1 ? ' client' : ' clients') + ' · ' + utilization(r.busy_pct));
+                alerts(n, card);
                 card.onclick = () => {
                     select(n);
                     if (window.innerWidth <= 950) panel.scrollIntoView({ block: 'start' });

@@ -4,6 +4,8 @@ Read-only Wi-Fi and Ethernet observation for vanilla OpenWrt 25.12.6. This is th
 
 **[Set up live monitoring on the Flint 2](docs/LIVE.md)** to see the wired topology, reporting state, negotiated rates, stations and channel utilization under LuCI → Status → Mesh topology. The controller maintains an SSH stream to each remote agent. The local agent runs directly. Monitoring leaves Wi-Fi, bridges and usteer unchanged.
 
+[Upgrade to 0.2.1](docs/LIVE.md#upgrade-from-020) on the controller for corrected station rates, per-radio utilization, weak signal alerts and uplink speed warnings. Existing 0.2.0 agents remain compatible.
+
 ## Try it without hardware
 
 Run from the checkout with Python 3.9 or later. No Python packages are needed.

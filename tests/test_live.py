@@ -119,3 +119,61 @@ fi
             self.assertEqual(status['state'], expected)
             self.assertNotIn('host', status)
             self.assertEqual('clients' in status, age == 0)
+
+    def test_radio_groups_and_rates(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            script = d / 'worker'
+            # Run a single session using the same validation, reducer and publisher.
+            code = WORKER.read_text().replace('/var/run/meshmon', tmp)
+            script.write_text(code.split("let command = '/usr/bin/mesh-agent")[0]
+                              + 'consume(fs.stdin);\n')
+            events = list(map(json.loads, FIX.read_text().splitlines()))[::4]
+            for e in events:
+                radios = e['data']['bss']
+                base = radios[1]
+                station = base['clients'][0]
+                station.update(signal_dbm=-75, rx_kbps=120090000)
+                radios.append(dict(base, dev='phy1-ap1', bssid='02:00:00:00:00:cc',
+                                   clients=[dict(station, signal_dbm=-74, rx_kbps=None)]))
+                radios.append(dict(base, dev='phy2-ap0', phy='phy2',
+                                   bssid='02:00:00:00:00:dd', clients=[]))
+            cmd = command(script, 'watch', 'hall', 'local')
+            del cmd[1:3]
+            subprocess.run(cmd, input=b''.join(map(frame, events)), check=True, timeout=3)
+            cache = json.loads((d / 'hall.json').read_text())
+            self.assertEqual(len(cache['radios']), 3)
+            radio = cache['radios'][1]
+            self.assertEqual(radio['devices'], ['phy1-ap0', 'phy1-ap1'])
+            self.assertEqual(radio['associated'], 2)
+            self.assertEqual(radio['busy_pct'], 31)
+            self.assertEqual(cache['weak'], 1)
+            self.assertEqual(cache['clients'][0]['tx_kbps'], 720600)
+            self.assertEqual(cache['clients'][0]['rx_kbps'], 1200900)
+            self.assertIsNone(cache['clients'][1]['rx_kbps'])
+
+    def test_backhaul(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            script = d / 'rpc'
+            source = (UI / 'meshmon').read_text().split('function status()')[0]
+            script.write_text(source + """
+let n = json(ARGV[0]);
+uplink(n, {min_mbps:ARGV[1]});
+print(sprintf('%J', n));
+""")
+            def status(speed, port='wan', minimum='1000', other=False):
+                n = dict(parent='flint', port=port, board='cudy,m3000-v2-yt8821-ubootmod',
+                         links=[dict(dev='eth0', carrier=True, speed_mbps=speed),
+                                dict(dev='eth1', carrier=other, speed_mbps=1000 if other else None)])
+                return json.loads(subprocess.check_output(command(script, json.dumps(n), minimum)))
+            slow = status(100)
+            self.assertTrue(slow['inferred'])
+            self.assertEqual(slow['port'], 'eth0')
+            self.assertEqual(slow['uplink'], 'slow')
+            self.assertEqual(status(2500)['uplink'], 'ok')
+            self.assertEqual(status(1000)['uplink'], 'ok')
+            self.assertEqual(status(1000, minimum='2500')['uplink'], 'slow')
+            self.assertEqual(status(None)['uplink'], 'unknown')
+            self.assertEqual(status(100, other=True)['uplink'], 'unmapped')
+            self.assertEqual(status(2500, port='eth1')['uplink'], 'down')

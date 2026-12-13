@@ -2,20 +2,39 @@
 
 Run mesh-agent on every AP, including the Flint 2. Install mesh-controller and luci-app-mesh only on the Flint. Each configured node has its own procd worker. Local sampling runs directly. Remote workers use one persistent Dropbear SSH connection per AP. No extra TCP listener, Python runtime on the router or changes to usteer are needed.
 
-## Install
+## Upgrade from 0.2.0
+
+Only the Flint needs new packages. Keep all existing agents, SSH keys and UCI settings. Copy the two unsigned APKs from a trusted build to /tmp. On the Flint run
+
+```sh
+apk add --allow-untrusted /tmp/mesh-controller-0.2.1-r1.apk /tmp/luci-app-mesh-0.2.1-r1.apk &&
+/etc/init.d/meshmon restart &&
+/etc/init.d/rpcd restart
+```
+
+Refresh LuCI with Ctrl+F5 after two samples. Monitoring reconnects and history restarts. No Wi-Fi restart is required.
+
+## Reading alerts
+
+- Each AP card flags associations at or below −75 dBm. This is a per-sample warning, with no automatic steering. Counts include stations beyond the 64 shown in the detail view.
+- A connected uplink below 1000 Mbps is flagged by default. To flag anything below 2.5 Gbps for a node, run `uci set meshmon.hall.min_mbps='2500'` followed by `uci commit meshmon`. Change it back to 1000 when intentionally using a gigabit port. The threshold affects display only.
+- On a Cudy M3000 with a missing wan interface or no specified port, the dashboard marks the sole active eth0 or eth1 as inferred. Multiple live links require a manual choice. Once the cable is verified, use `uci set meshmon.hall.port='eth0'` and `uci commit meshmon` to pin that port. This also lets the dashboard distinguish a down port from an unknown one.
+- Interfaces sharing a PHY and frequency appear together with one utilization reading. The association total remains unknown if any member has missing client data. Selecting a node shows the individual station interface names.
+
+## Fresh install
 
 Build the [three packages](../README.md#packages) from this checkout. Copy the relevant APKs to /tmp on each device using your existing trusted administration channel. These are unsigned development builds. Check the SHA-256 values against your own build before allowing local installation. Use an image with LuCI on the Flint and matching package repositories for missing dependencies.
 
 On each remote AP run
 
 ```sh
-apk add --allow-untrusted /tmp/mesh-agent-0.2.0-r1.apk
+apk add --allow-untrusted /tmp/mesh-agent-0.2.1-r1.apk
 ```
 
 On the Flint run
 
 ```sh
-apk add --allow-untrusted /tmp/mesh-agent-0.2.0-r1.apk /tmp/mesh-controller-0.2.0-r1.apk /tmp/luci-app-mesh-0.2.0-r1.apk
+apk add --allow-untrusted /tmp/mesh-agent-0.2.1-r1.apk /tmp/mesh-controller-0.2.1-r1.apk /tmp/luci-app-mesh-0.2.1-r1.apk
 /etc/init.d/rpcd restart
 ```
 

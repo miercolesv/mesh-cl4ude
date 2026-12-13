@@ -1,6 +1,30 @@
 'use strict';
 const fs = require('fs');
 
+function uplink(n, cfg) {
+    if (!n.parent) return;
+    let selected = null, active = [];
+    for (let link in n.links) {
+        if (link.dev === n.port) selected = link;
+        if (link.carrier === true) push(active, link);
+    }
+    // Older examples used wan for both Cudys. The M3000 may expose
+    // eth0/eth1 only. Never choose between multiple live ports.
+    if (!selected && (!n.port || n.port === 'wan') &&
+        match(n.board || '', /^cudy,m3000(-|$)/) && length(active) == 1 &&
+        match(active[0].dev, /^eth[01]$/)) {
+        selected = active[0];
+        n.port = selected.dev;
+        n.inferred = true;
+    }
+    let minimum = cfg.min_mbps;
+    n.min_mbps = match(minimum || '', /^[1-9][0-9]{0,5}$/) ? int(minimum) : 1000;
+    if (!selected) n.uplink = 'unmapped';
+    else if (selected.carrier === false) n.uplink = 'down';
+    else if (selected.speed_mbps == null) n.uplink = 'unknown';
+    else n.uplink = selected.speed_mbps < n.min_mbps ? 'slow' : 'ok';
+}
+
 function status() {
     let nodes = [], now = clock(true)[0];
     let cursor = require('uci').cursor();
@@ -21,7 +45,8 @@ function status() {
                 return;
             }
             n.state = length(s.warnings) ? 'partial' : 'online';
-            for (let k in ['clients','links','history','radios','warnings']) n[k] = s[k];
+            for (let k in ['clients','links','history','radios','warnings','weak']) n[k] = s[k];
+            uplink(n, cfg);
         } catch (e) {}
     });
     return { nodes };

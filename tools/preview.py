@@ -20,7 +20,12 @@ for first, event in zip(events[:4], events[4:]):
                    (s['active_ms'] - prev['active_ms'])) / 10
         busy[b['dev']] = pct
         stations = b['clients']
-        clients.extend(dict(c, dev=b['dev']) for c in stations or [])
+        for station in stations or []:
+            c = dict(station, dev=b['dev'])
+            for k in ('tx_kbps', 'rx_kbps'):
+                if c[k] is not None:
+                    c[k] //= 100
+            clients.append(c)
         radios.append(dict(dev=b['dev'], frequency_mhz=b['frequency_mhz'],
                            channel=b['channel'], busy_pct=pct,
                            associated=None if stations is None else len(stations),
@@ -30,6 +35,10 @@ for first, event in zip(events[:4], events[4:]):
                       board=data['board'], release=data['release'], port='wan',
                       radios=radios, clients=clients, warnings=data['warnings'],
                       history=[{}, busy], links=data['links']))
+    if name == 'hall':
+        clients[0].update(signal_dbm=-88, weak=True)
+        nodes[-1].update(port='eth0', inferred=True, min_mbps=1000, uplink='slow', weak=1,
+                         links=[dict(dev='eth0', carrier=True, speed_mbps=100, duplex='full')])
 nodes.sort(key=lambda n: list(labels).index(n['id']))
 out = root / 'build/demo.html'
 out.parent.mkdir(exist_ok=True)
