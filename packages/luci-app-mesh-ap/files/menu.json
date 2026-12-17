@@ -1,0 +1,18 @@
+{
+    "admin/network/mesh-node": {
+        "title": "Mesh node",
+        "order": 36,
+        "action": {
+            "type": "view",
+            "path": "network/mesh-node"
+        },
+        "depends": {
+            "acl": [
+                "luci-app-mesh-ap"
+            ],
+            "fs": {
+                "/usr/bin/mesh-sync": "executable"
+            }
+        }
+    }
+}

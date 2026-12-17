@@ -1,0 +1,178 @@
+'use strict';
+// Local node setup for LuCI on every mesh node, including the router.
+// The person signed in to this node's LuCI chooses which Wi-Fi sections the
+// controller may manage. Nothing here can be driven from another node.
+const fs = require('fs'), uci = require('uci');
+const run = '/var/run/mesh-sync/', radio = '/var/run/mesh-radio/';
+const idRE = /^[a-zA-Z0-9][a-zA-Z0-9_]{0,31}$/;
+const SECURITY = ['psk2', 'psk2+ccmp', 'sae', 'sae-mixed'];
+
+function read(path) {
+    try { return json(fs.readfile(path)); } catch (e) { return null; }
+}
+function now() { return clock(true)[0]; }
+function shell(cmd) {
+    // Constant commands only; arguments are validated before they get here.
+    let p = fs.popen(cmd + ' 2>&1', 'r'), out = p ? p.read('all') : '';
+    let rc = p ? p.close() : -1;
+    return { rc, out:substr(out || '', 0, 16384) };
+}
+function running(pidfile) {
+    let pid = trim(fs.readfile(pidfile) || '');
+    return match(pid, /^[0-9]+$/) && fs.stat('/proc/' + pid) ? int(pid) : null;
+}
+
+// Why a section can or cannot be shared. Mirrors the receiver's own checks.
+function eligibility(s) {
+    if (s['.anonymous']) return 'unnamed section; give it a name in Network → Wireless';
+    if (s.mode != 'ap') return 'not an access point';
+    if (s.disabled == '1') return 'disabled';
+    if (s.hidden == '1') return 'hidden network; keep recovery networks out of sync';
+    if (index(SECURITY, s.encryption) < 0) return 'needs WPA2-PSK or WPA3-SAE';
+    if (s.key1 || s.sae_password || s.wpa_psk_file || s.wpa_psk) return 'multiple keys are not supported';
+    if (type(s.key) != 'string' || !match(s.key, /^[ -~]{8,63}$/)) return 'password must be 8-63 printable characters';
+    return null;
+}
+
+function status() {
+    let c = uci.cursor(), cfg = c.get_all('meshsync', 'local') || {};
+    let targets = type(cfg.target) == 'array' ? cfg.target : [];
+    let sections = [];
+    c.foreach('wireless', 'wifi-iface', function(s) {
+        if (s.mode != 'ap' || length(sections) >= 32) return;
+        let dev = c.get_all('wireless', s.device) || {};
+        push(sections, { section:s['.name'], device:s.device, band:dev.band, channel:dev.channel,
+            ssid:s.ssid, encryption:s.encryption, hidden:s.hidden == '1', disabled:s.disabled == '1',
+            selected:index(targets, s['.name']) >= 0, problem:eligibility(s) });
+    });
+    let agent = read('/etc/mesh-sync/agent.json');
+    let diag = null;
+    if (fs.access('/usr/sbin/mesh-diag', 'x')) {
+        try { diag = json(shell('/usr/sbin/mesh-diag --json').out); } catch (e) {}
+    }
+    let serving = {};
+    for (let t in (diag?.sync?.targets || [])) serving[t.section] = t.problem ?? 'serving';
+    for (let s in sections) s.state = s.selected ? (serving[s.section] ?? null) : null;
+    let log = fs.readfile(run + 'pair.log') || '';
+    let code = match(log, /One-time code: ([0-9a-f]{32})/);
+    let pair = { running:!!running(run + 'pair.pid'), code:null, result:null, seconds:null };
+    if (pair.running && code) {
+        pair.code = code[1];
+        let st = fs.stat(run + 'pair.log');
+        pair.seconds = st ? 180 - (time() - st.mtime) : null;
+    }
+    if (!pair.running && length(log)) {
+        if (index(log, 'Restricted keys installed') >= 0) pair.result = 'paired';
+        else {
+            let lines = filter(split(trim(log), '\n'), l => length(l));
+            let last = lines[length(lines) - 1] || '';
+            pair.result = match(last, /^[a-z][a-z-]{2,40}$/) ? last : 'stopped';
+        }
+    }
+    let surveys = [];
+    for (let name in (fs.lsdir(radio) || [])) {
+        let m = match(name, /^([a-zA-Z0-9_.-]{1,15})\.json$/), s = m && read(radio + name);
+        if (s?.measured) push(surveys, { dev:m[1], age:time() - s.measured, channels:length(s.channels || []),
+            neighbors:length(s.neighbors || []) });
+    }
+    return {
+        node:{ id:cfg.id ?? null, controller:cfg.controller == '1', canary:cfg.canary ?? null,
+            steering:cfg.steering == 'active' ? 'active' : 'shadow', targets },
+        sync:{ revision:agent?.revision ?? null, pending:agent?.pending?.revision ?? null,
+            failed:agent?.failed ?? null, enrolled:!!agent?.epoch },
+        sections, pair, surveys, survey_running:!!running(radio + 'survey.pid'),
+        radios:diag?.radios ?? [], services:diag?.services ?? {}, warnings:diag?.warnings ?? []
+    };
+}
+
+// The radio interfaces mesh-radio can survey, e.g. phy1-ap0.
+function interfaces() {
+    let out = [];
+    for (let line in split(shell('/usr/sbin/mesh-radio list').out, '\n')) {
+        let m = match(line, /^([a-zA-Z0-9_.-]{1,15}) +phy[0-9]+ ([0-9]+) MHz width ([0-9?]+)/);
+        if (m) push(out, { dev:m[1], frequency_mhz:int(m[2]), width:m[3] == '?' ? null : int(m[3]) });
+    }
+    return out;
+}
+
+function configure(req) {
+    let a = req.args, c = uci.cursor();
+    if (type(a.id) != 'string' || !match(a.id, idRE)) return { error:'invalid-id' };
+    if (type(a.targets) != 'array' || !length(a.targets) || length(a.targets) > 8) return { error:'choose-targets' };
+    let agent = read('/etc/mesh-sync/agent.json'), cfg = c.get_all('meshsync', 'local') || {};
+    if (agent?.pending) return { error:'change-pending' };
+    if (agent?.epoch && cfg.id && cfg.id !== a.id) return { error:'id-locked-after-enrollment' };
+    let seen = {};
+    for (let t in a.targets) {
+        if (type(t) != 'string' || !match(t, /^[a-zA-Z0-9_]+$/) || seen[t]) return { error:'invalid-target' };
+        seen[t] = true;
+        let s = c.get_all('wireless', t);
+        if (!s || s['.type'] != 'wifi-iface') return { error:'invalid-target' };
+        let why = eligibility(s);
+        if (why) return { error:'target-not-eligible', section:t, reason:why };
+    }
+    if (!fs.stat('/etc/config/meshsync')) fs.writefile('/etc/config/meshsync', '');
+    c.set('meshsync', 'local', 'sync');
+    c.set('meshsync', 'local', 'id', a.id);
+    c.set('meshsync', 'local', 'target', a.targets);
+    if (!c.commit('meshsync')) return { error:'save-failed' };
+    shell('/etc/init.d/meshsync enable');
+    // Restarting is safe: no change is pending (checked above).
+    shell('/etc/init.d/meshsync restart');
+    return { state:'saved' };
+}
+
+function pair(req) {
+    let cfg = uci.cursor().get_all('meshsync', 'local') || {};
+    if (req.args.action === 'cancel') {
+        let pid = running(run + 'pair.pid');
+        if (pid) shell('kill ' + pid);
+        return { state:'cancelled' };
+    }
+    if (cfg.controller == '1') return { error:'controller-cannot-pair' };
+    if (!cfg.id || type(cfg.target) != 'array') return { error:'configure-first' };
+    if (running(run + 'pair.pid')) return { error:'already-pairing' };
+    fs.mkdir(run, 0700);
+    fs.unlink(run + 'pair.log');
+    // Detached: pairing waits up to three minutes for the controller.
+    system('(umask 077; sh -c \'echo $$ > ' + run + 'pair.pid; exec /usr/bin/mesh-sync pair\' >' + run +
+        'pair.log 2>&1 </dev/null &)');
+    return { state:'started' };
+}
+
+function steering(req) {
+    let mode = req.args.mode;
+    if (mode !== 'active' && mode !== 'shadow') return { error:'invalid-mode' };
+    let r = shell('/usr/bin/mesh-sync steering ' + mode);
+    return r.rc == 0 ? { state:mode, message:trim(r.out) } : { error:'steering-refused', message:trim(r.out) };
+}
+
+function survey(req) {
+    let dev = req.args.dev;
+    if (type(dev) != 'string' || !match(dev, /^[a-zA-Z0-9_.-]{1,15}$/) ||
+        !length(filter(interfaces(), i => i.dev === dev))) return { error:'invalid-interface' };
+    if (running(radio + 'survey.pid')) return { error:'survey-running' };
+    fs.mkdir(radio, 0755);
+    system('(sh -c \'echo $$ > ' + radio + 'survey.pid; exec /usr/sbin/mesh-radio survey ' + dev +
+        ' --yes\' >' + radio + 'survey.log 2>&1 </dev/null &)');
+    return { state:'started' };
+}
+
+function diag() {
+    return { text:shell('/usr/sbin/mesh-diag').out };
+}
+
+function info() {
+    let s = status();
+    s.interfaces = interfaces();
+    return s;
+}
+
+return { meshnode: {
+    status: { call:info },
+    configure: { args:{ id:'', targets:[] }, call:configure },
+    pair: { args:{ action:'' }, call:pair },
+    steering: { args:{ mode:'' }, call:steering },
+    survey: { args:{ dev:'' }, call:survey },
+    diag: { call:diag }
+} };

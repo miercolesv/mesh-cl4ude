@@ -8,14 +8,15 @@ mesh-code makes the Flint 2 the controller for every wired OpenWrt AP in the hou
 
 | Node | Packages | Role |
 | --- | --- | --- |
-| Flint 2 (router) | mesh-agent, mesh-sync, mesh-controller, luci-app-mesh | Controller and AP |
-| Each Cudy AP (M3000, WR3000H) | mesh-agent, mesh-sync | Managed AP |
+| Flint 2 (router) | mesh-agent, mesh-sync, mesh-controller, luci-app-mesh, luci-app-mesh-ap | Controller and AP |
+| Each Cudy AP (M3000, WR3000H) | mesh-agent, mesh-sync, luci-app-mesh-ap | Managed AP |
 
 You need:
 
 - OpenWrt 25.12.6 on every node, with root SSH and working package feeds.
 - Each Cudy already set up as a bridged (dumb) AP with its own fixed LAN IPv4 address, cabled to the Flint and on the same subnet. The packages do not convert a router into a dumb AP.
 - The Flint as the only router and DHCP server.
+- LuCI on every node for the setup pages (standard on OpenWrt images). An AP without LuCI can be set up from the command line instead; `install-node.sh --no-luci` skips the page there.
 - A wired computer for administration, so a Wi-Fi reload cannot cut you off.
 - A Linux or macOS computer with OpenSSH (`ssh`, `scp`) and root key or password login to each router. Python 3 only for the optional walk-test tools.
 - The mesh-0.7.0.zip bundle: four APKs, SHA256SUMS, `install-node.sh`, the guides and the walk-test tools.
@@ -53,93 +54,53 @@ The APKs are unsigned development builds, so `--allow-untrusted` is needed. Use 
 
 ## Install in a new house
 
-A new controller needs one AP set up by hand (the canary, the first AP to receive each change) and one published profile. After that, the remaining APs join through LuCI (next section). The example uses floor1 as the first AP.
+Everything after installing the packages happens in LuCI. You set up the Flint as the controller, then add the APs one at a time. The first AP you add becomes the first to receive every change after that. The example uses floor1 first.
 
-**1. Install the packages.** From the extracted mesh-0.7.0 folder:
+**1. Install the packages** from the extracted mesh-0.7.0 folder on your computer:
 
 ```sh
 sh install-node.sh --controller 192.0.2.1    # Flint
-sh install-node.sh 192.0.2.3                 # floor1, then each other AP
+sh install-node.sh 192.0.2.3                 # floor1
+sh install-node.sh 192.0.2.2                 # hall
+sh install-node.sh 192.0.2.4                 # attic
 ```
 
-**2. Pick the Wi-Fi sections on the first AP.** On floor1 run `mesh-sync list`. Choose the two main AP sections, one per band, that are enabled, not hidden and protected with WPA2 or WPA3. Leave out guest and hidden recovery networks. Then, replacing the two names:
+Each node gets a new page, **Network → Mesh node**. The Flint also gets **Network → Mesh Wi-Fi** and **Status → Mesh topology**. If a menu entry is missing, sign out and back in.
 
-```sh
-ID=floor1; BAND_A=wifinet2; BAND_B=wifinet3
-touch /etc/config/meshsync
-uci set meshsync.local=sync
-uci set meshsync.local.id="$ID"
-uci add_list meshsync.local.target="$BAND_A"
-uci add_list meshsync.local.target="$BAND_B"
-uci commit meshsync
-/etc/init.d/meshsync enable && /etc/init.d/meshsync restart
-```
+**2. Choose the Flint's networks.** On the Flint, open **Network → Mesh node**. Enter a node ID such as `flint` and tick the two main networks, one per band (usually default_radio0 and default_radio1). Hidden, open and guest networks can't be ticked. Select **Save**.
 
-**3. Set up the controller.** On the Flint, replacing the address and the AP’s uplink port:
+**3. Set up the controller.** On the Flint, open **Network → Mesh Wi-Fi** and select **Set up this router as controller**. This creates the monitoring entry and two restricted SSH keys. The Flint's current Wi-Fi settings become the shared profile. No AP changes yet.
 
-```sh
-FIRST_IP=192.0.2.3; FIRST_PORT=wan
-umask 077; touch /etc/config/meshmon /etc/config/meshsync
-uci set meshmon.flint=node; uci set meshmon.flint.host=local
-uci set meshmon.floor1=node; uci set meshmon.floor1.host="$FIRST_IP"
-uci set meshmon.floor1.parent=flint; uci set meshmon.floor1.port="$FIRST_PORT"
-uci set meshmon.floor1.sync=1; uci commit meshmon
-uci set meshsync.local=sync; uci set meshsync.local.id=flint
-uci set meshsync.local.controller=1; uci set meshsync.local.canary=floor1
-uci add_list meshsync.local.target=default_radio0
-uci add_list meshsync.local.target=default_radio1
-uci commit meshsync
-mkdir -p /etc/mesh-sync; chmod 700 /etc/mesh-sync
-dropbearkey -t ed25519 -f /etc/meshmon.key >/dev/null
-dropbearkey -t ed25519 -f /etc/mesh-sync/key >/dev/null
-for f in /etc/meshmon.key /etc/mesh-sync/key; do dropbearkey -y -f $f | awk '/^ssh-ed25519 / {print $1, $2}'; done
-```
+**4. Prepare the first AP.** On floor1, open **Network → Mesh node**. Enter `floor1`, tick its two main networks (on the Cudys wifinet2 and wifinet3; leave the hidden recovery network wifinet4 unticked) and select **Save**.
 
-**4. Trust the two keys on floor1.** Paste the two public lines printed by the Flint, monitoring key first. Never copy a private key.
+**5. Pair it.**
 
-```sh
-MON='ssh-ed25519 PASTE_FIRST_LINE'; SYNC='ssh-ed25519 PASTE_SECOND_LINE'
-AUTH=/etc/dropbear/authorized_keys; umask 077; touch $AUTH
-printf 'command="/usr/bin/mesh-agent floor1 stream",no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty %s\n' "$MON" >> $AUTH
-printf 'command="/usr/bin/mesh-sync receive",no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty %s\n' "$SYNC" >> $AUTH
-dropbearkey -y -f /etc/dropbear/dropbear_ed25519_host_key | grep Fingerprint
-```
+1. On the Flint's **Mesh Wi-Fi** page select **Start discovery**.
+2. On floor1's **Mesh node** page select **Start pairing**. It shows a one-time code for three minutes.
+3. On the Flint, select the **floor1** offer. Set the display name and the wired parent (**flint**), and enter `wan` as the uplink port.
+4. Paste the code, then select **Pair and check AP**.
+5. Check the interface list in the dialog and select **Enroll AP**.
 
-**5. Pin floor1’s host key.** On the Flint, connect once and accept the fingerprint only if it matches the one floor1 printed. Stop with Ctrl+C after two lines of output.
+Enrolling the first AP publishes the Flint's settings to it as revision 1. Its sync column should show `verified`.
 
-```sh
-dbclient -T -i /etc/meshmon.key root@192.0.2.3 /usr/bin/mesh-agent floor1 stream
-```
-
-**6. Start and publish.** On the Flint:
-
-```sh
-/etc/init.d/meshmon enable && /etc/init.d/meshmon restart
-/etc/init.d/meshsync enable && /etc/init.d/meshsync restart
-mesh-sync init default_radio0
-mesh-sync preview
-```
-
-Check that floor1 and flint report `ready` and that the interface names are right. Then run `mesh-sync publish` and `mesh-sync status`. Once both show `verified`, add hall and attic as described in the next section.
+**6. Add the other APs** in the same way (next section).
 
 ## Add an AP
 
-This adds a Cudy AP such as the attic WR3000H to a house that already has a published profile. It needs no key copying.
+1. Install the packages on the AP from your computer: `sh install-node.sh 192.0.2.4`.
+2. On the AP open **Network → Mesh node**. Enter its ID (`hall`, `attic`), tick its main networks and select **Save**.
+3. On the Flint open **Network → Mesh Wi-Fi** over HTTPS and select **Start discovery**.
+4. On the AP select **Start pairing**. Keep the code private.
+5. On the Flint pick the offer with the matching ID and address. Set the display name and wired parent: **flint** for a direct cable, **floor1** if it is cabled through the first WR3000H. Enter `wan` as the uplink port.
+6. Paste the code and select **Pair and check AP**. The Flint checks the AP with a dummy profile; your Wi-Fi password is not sent yet.
+7. Check the interface list and select **Enroll AP**. The AP receives the current profile, which can briefly reload its Wi-Fi.
+8. After 30–60 seconds, every AP shows `verified` under **Synchronization**.
 
-1. Install the AP packages from the extracted mesh-0.7.0 folder: `sh install-node.sh 192.0.2.4`.
-2. On the new AP run `mesh-sync list` and pick its two main sections. Then run the step 2 block from “Install in a new house” with `ID=attic` and those names.
-3. On the Flint open **LuCI → Network → Mesh Wi-Fi** over HTTPS and select **Start discovery**. The window stays open for three minutes.
-4. On the new AP run `mesh-sync pair` and leave the terminal open. It prints a one-time code. Keep it private.
-5. In LuCI, select the offer with the matching ID and address. Set the display name and the wired parent: **flint** for a direct cable, **floor1** if it is cabled through the first WR3000H. Enter the AP’s uplink port (usually `wan`) if you know it.
-6. Paste the code and select **Pair and check AP**. The Flint checks the AP with a dummy profile. Your Wi-Fi password is not sent at this stage.
-7. Check the interface list in the dialog. Cancel if a guest or recovery network appears. Otherwise select **Enroll AP**. The AP receives the current profile, which may briefly reload its Wi-Fi.
-8. After 30–60 seconds, run `mesh-sync status` on the Flint. Expect all APs `verified`.
-
-If no offer appears, check that the receiver is running (`/etc/init.d/meshsync status`) on the AP. Both devices must be on the same subnet, and UDP 45791 broadcasts must reach the Flint.
+If no offer appears, check the **Mesh node** page on the AP for a warning. Both devices must be on the same subnet, and UDP 45791 broadcasts must reach the Flint. Without LuCI on an AP, run `mesh-sync pair` there instead and set its networks as in [INSTALL.md](INSTALL.md#3-prepare-the-new-ap).
 
 ## Everyday use in LuCI
 
-There are two pages, both on the Flint.
+The Flint has the topology and management pages. Every node, including the Flint, has a Mesh node page.
 
 | Page | Tab | What it shows |
 | --- | --- | --- |
@@ -147,7 +108,8 @@ There are two pages, both on the Flint.
 |  | Clients | Every associated device, weakest signal first. Rates are PHY rates, not throughput. |
 |  | Roaming | The mode (shadow or active), the decision for each client, transition requests sent and moves observed. |
 |  | Radio advice | Channels and airtime per AP, APs on the same channel, and channel rankings from surveys. |
-| Network → Mesh Wi-Fi | — | Shared profile, sync result per AP, revision history, discovery and enrollment. |
+| Network → Mesh Wi-Fi | — | Controller setup, shared profile, sync result per AP, revision history, discovery and enrollment. |
+| Network → Mesh node (every node) | — | This node's ID and managed networks, their state, pairing, steering mode, channel survey and diagnostics. |
 
 How to read the alerts:
 
@@ -199,13 +161,9 @@ After any move there is a 30-second cooldown. After a refusal the controller wai
 
 **Before enabling:** all nodes on 0.7.0, fast roaming published and verified, and a usteer baseline recorded (see the walk test below). Start with one pair of APs.
 
-**Enable**, on the Flint and on every AP that takes part:
+**Enable** on the Flint and on every AP that takes part: open **Network → Mesh node** and select **Switch to active steering** (or run `mesh-sync steering active`).
 
-```sh
-mesh-sync steering active
-```
-
-The command refuses if 802.11k/v are off on a target or DAWN is running. It records whether usteer was enabled, then stops and disables usteer on that node. Then on the Flint:
+The switch refuses if 802.11k/v are off on a target or DAWN is running. It records whether usteer was enabled, then stops and disables usteer on that node. Then on the Flint:
 
 ```sh
 /etc/init.d/meshmon restart
@@ -214,11 +172,7 @@ ubus call meshmon roaming | jsonfilter -e '@.mode'    # expect: active
 
 **Watch it** under Status → Mesh topology → Roaming. **Transition requests** shows each request and its result. `submitted` means the AP sent the request; a refusal reason such as `source-station-cooldown` means it did not. **Recent outcomes** shows whether the client actually moved, and flags a return within 60 seconds.
 
-**Go back to shadow mode**, on every node:
-
-```sh
-mesh-sync steering shadow
-```
+**Go back to shadow mode** on every node with **Return to shadow mode** on the Mesh node page (or `mesh-sync steering shadow`).
 
 This re-enables usteer if it was enabled before. Restart meshmon on the Flint afterwards. Fast-roaming settings stay as published.
 
@@ -236,12 +190,7 @@ Captures contain device addresses. Run them through `python3 sanitize.py` before
 
 A survey measures every channel for one radio. LuCI then ranks the alternatives. Nothing changes your channels automatically.
 
-On the AP, off-peak, one radio at a time:
-
-```sh
-mesh-radio list                      # AP interfaces with frequency and width
-mesh-radio survey phy1-ap0 --yes     # scan once (a few seconds off-channel)
-```
+On the AP, off-peak, one radio at a time: open **Network → Mesh node**, go to **Channel survey** and select **Survey** next to the radio. From the command line: `mesh-radio list`, then `mesh-radio survey phy1-ap0 --yes`.
 
 The survey streams to the Flint for 15 minutes. Open **Status → Mesh topology → Radio advice**. Under **Measured surveys** each survey ends with **Hold** or **Review candidate … MHz**, followed by its table.
 
@@ -255,7 +204,7 @@ Advice changes only when the best block is at least 0.10 better and nothing else
 
 ## Troubleshooting
 
-Start with `mesh-diag` on the node in question. It changes nothing and leaves out SSIDs, passwords and MAC addresses, so you can share its output. `mesh-diag --cpu 60` also measures CPU use over 60 seconds. `--json` gives machine-readable output.
+Start with **Run diagnostics** on the node's Mesh node page, or `mesh-diag` over SSH. It changes nothing and leaves out SSIDs, passwords and MAC addresses, so you can share its output. `mesh-diag --cpu 60` also measures CPU use over 60 seconds. `--json` gives machine-readable output.
 
 It shows packages, running services, each radio’s state, and each sync target as `serving` or `PROBLEM <reason>`. A **Check** list at the end explains what to do.
 

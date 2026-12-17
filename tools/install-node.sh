@@ -1,24 +1,27 @@
 #!/bin/sh
 # Install or upgrade mesh-code on one OpenWrt node over SSH, from Linux or macOS.
 #
-#   sh install-node.sh [--controller] [--restart] ADDRESS
+#   sh install-node.sh [--controller] [--restart] [--no-luci] ADDRESS
 #
 # Run it from the extracted release folder (APKs and SHA256SUMS next to it), or
 # set APK_DIR. --controller adds mesh-controller and luci-app-mesh (the Flint).
 # --restart restarts the sync watchdog on a node that already runs mesh-code.
+# --no-luci skips the Mesh node page (luci-app-mesh-ap) on an AP without LuCI.
 # Needs ssh and scp with working root login and a verified host key.
 set -eu
 
 usage() {
-    echo "usage: $0 [--controller] [--restart] ADDRESS" >&2
+    echo "usage: $0 [--controller] [--restart] [--no-luci] ADDRESS" >&2
     exit 2
 }
 controller=0
 restart=0
+luci=1
 while [ $# -gt 1 ]; do
     case "$1" in
         --controller) controller=1 ;;
         --restart) restart=1 ;;
+        --no-luci) luci=0 ;;
         *) usage ;;
     esac
     shift
@@ -30,6 +33,7 @@ case "$node" in -*|*[!A-Za-z0-9.:_@-]*|'') usage ;; esac
 version=${VERSION:-0.7.0-r1}
 dir=${APK_DIR:-$(dirname "$0")}
 names='mesh-agent mesh-sync'
+[ "$luci" = 1 ] && names="$names luci-app-mesh-ap"
 [ "$controller" = 1 ] && names="$names mesh-controller luci-app-mesh"
 
 if command -v sha256sum >/dev/null 2>&1; then sum='sha256sum'; else sum='shasum -a 256'; fi

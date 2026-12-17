@@ -615,7 +615,7 @@ function checkPeer(peer, d, p) {
 // the restricted sync key and the controller must know the SSH host key.
 function candidate(data, d) {
     let c = uci.cursor(), id = data.id, host = data.host;
-    ensure(d.revision && valid(id, idRE) && id !== cfg.id, 'invalid-node');
+    ensure(valid(id, idRE) && id !== cfg.id, 'invalid-node');
     ensure(valid(host, /^[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}$/) && host !== 'local', 'invalid-host');
     ensure(valid(data.parent, idRE) && data.parent !== id &&
         c.get('meshmon', data.parent) == 'node', 'invalid-parent');
@@ -641,6 +641,7 @@ function pairing() {
 function web(d, list) {
     let a = job.action, data = job.data;
     ensure(data.revision === d.revision, 'revision-changed');
+    ensure(d.revision || cfg.canary || index(['discover', 'close', 'probe', 'enroll'], a) >= 0, 'add-first-ap');
     if (a === 'discover' || a === 'close') {
         fs.unlink(run + 'window');
         if (a === 'discover') save(run + 'window', { token:uuid(), until:now()+180 });
@@ -708,7 +709,14 @@ function web(d, list) {
         }
         ensure(c.set('meshmon', peer.id, 'sync', '1') && c.commit('meshmon'), 'enroll-failed');
         fs.unlink(file);
+        // The first enrolled AP becomes the canary, and the controller's own
+        // baseline settings are published to it as revision 1.
+        if (!cfg.canary) {
+            ensure(c.set('meshsync', 'local', 'canary', peer.id) && c.commit('meshsync'), 'enroll-failed');
+            cfg.canary = peer.id;
+        }
         ensure(system('/etc/init.d/meshmon reload >/dev/null', 10000) == 0, 'reload-monitor');
+        if (!d.revision) d = advance(d, d.profile, 'publish');
         return rollout(d, peers());
     }
     ensure(a == 'publish' && !review.peer, 'preview-required');
@@ -859,6 +867,9 @@ function controller() {
     }
     if (cmd == 'reconcile' && !d?.revision) return { state:'idle' };
     ensure(d, 'initialize-first');
+    // Before the first AP is enrolled there is no canary yet. Discovery,
+    // pairing and enrollment still work; enrolling it publishes revision 1.
+    if (job && !d.revision && !cfg.canary) return web(d, []);
     let list = peers();
     if (cmd === 'trial-check' || cmd === 'trial-run') return trialController(d, list);
     if (cmd === 'steer') return steerController(d, list);

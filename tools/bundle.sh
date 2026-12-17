@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.."
 version=0.7.0
 release=$version-r1
 out="dist/mesh-$version"
-for name in mesh-agent mesh-controller mesh-sync luci-app-mesh; do
+for name in mesh-agent mesh-controller mesh-sync luci-app-mesh luci-app-mesh-ap; do
     [ -f "dist/$name-$release.apk" ] || { echo "run tools/build-apk.sh first" >&2; exit 1; }
 done
 rm -rf "$out" "$out.zip"

@@ -83,6 +83,24 @@ with sync_playwright() as pw:
         page.wait_for_selector('#mesh-code', state='detached')
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
         page.click('#modal button:has-text("Cancel")')
+        # Mesh node page on an AP: sections, pairing code, steering, survey.
+        page.click('#node')
+        page.wait_for_selector('text=Pair with the controller')
+        text = page.text_content('#app')
+        assert '0123456789abcdef0123456789abcdef' in text and 'Radio down' in text
+        assert 'hidden network' in text and 'Switch to active steering' in text
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        page.screenshot(path=f'build/node-{width}.png', full_page=True)
+        page.click('text=Run diagnostics')
+        page.wait_for_selector('text=PROBLEM radio-down')
+        page.click('#app button:has-text("Save")')
+        page.wait_for_selector('text=Saved. The sync receiver is running.')
+        # First run on the router: set up the controller, then add the first AP.
+        page.click('#first')
+        page.wait_for_selector('text=Set up this router as controller')
+        page.screenshot(path=f'build/setup-{width}.png', full_page=True)
+        page.click('text=Set up this router as controller')
+        page.wait_for_selector('text=Controller ready')
         assert not errors, errors
         print(width, 'ok')
         page.close()

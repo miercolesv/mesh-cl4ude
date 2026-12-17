@@ -7,6 +7,7 @@
 const summary = rpc.declare({ object:'meshsync', method:'summary', reject:true });
 const submit = rpc.declare({ object:'meshsync', method:'submit', params:['action','payload'], reject:true });
 const result = rpc.declare({ object:'meshsync', method:'result', params:['id'], reject:true });
+const setup = rpc.declare({ object:'meshsync', method:'setup', reject:true });
 
 function el(tag, cls, text) {
     const n = document.createElement(tag);
@@ -78,6 +79,7 @@ return view.extend({
         async function refresh(force) {
             try {
                 const data = await summary();
+                if (data.setup) return drawSetup(data.setup);
                 if (data.error) throw Error(data.error);
                 if (force || !model) {
                     model = data;
@@ -150,9 +152,47 @@ return view.extend({
                     [c.id, c.state, c.targets.join(', ') || '—', pair || c.state === 'offline' ? 'On sync' : c.changed.join(', ') || 'None'])),
                 pair ? 'enroll' : 'publish', { token:r.token });
         }
+        // First run: this router is not a controller yet.
+        function drawSetup(info) {
+            if (busy) return;
+            model = null;
+            content.replaceChildren();
+            const box = section(content, 'Set up the controller',
+                'Make this router the controller for the mesh. Its current Wi-Fi settings become the shared profile. No access point changes until you enroll the first one below this step.');
+            if (!info.id || !info.targets.length) {
+                const p = el('p', '', 'First choose this router\'s node ID and main Wi-Fi networks under ');
+                const a = el('a', '', 'Network → Mesh node');
+                a.href = L.url('admin/network/mesh-node');
+                p.append(a, '.');
+                box.append(p);
+                return;
+            }
+            if (info.enrolled) {
+                box.append(el('p', 'alert-message warning', 'This router is enrolled as an access point of another controller. Remove that enrollment before making it a controller.'));
+                return;
+            }
+            box.append(grid(['Node ID', 'Managed networks', 'Shared SSID'], [[info.id, info.targets.join(', '), info.ssid]]));
+            const actions = el('div', 'cbi-page-actions');
+            actions.append(button('Set up this router as controller', 'apply', async () => {
+                busy = true;
+                notify('Generating keys and saving the baseline…');
+                try {
+                    const r = await setup();
+                    if (r.error) throw Error(r.error);
+                    notify('Controller ready. Add the first access point below.');
+                } catch (e) { notify('Setup failed — ' + e.message, true); }
+                finally { busy = false; await refresh(true); }
+            }));
+            box.append(actions);
+        }
         function draw() {
             content.replaceChildren();
-            const p = section(content, 'Shared profile · Revision ' + model.revision,
+            if (model.revision === 0) {
+                const first = section(content, 'Add the first access point',
+                    'Use Discover wired access points below. The first AP you enroll receives each change before the others, and enrolling it publishes this router\'s current Wi-Fi settings (“' + model.ssid + '”, ' + model.encryption + ') as revision 1.');
+                first.append(el('p', 'cbi-section-descr', 'On the AP, choose its networks under Network → Mesh node and select Start pairing there.'));
+            }
+            const p = section(model.revision === 0 ? el('div') : content, 'Shared profile · Revision ' + model.revision,
                 'Only the selected AP interfaces are managed. Use a wired connection when applying changes.');
             const ssid = field(p, 'ssid', 'SSID', model.ssid);
             const mode = field(p, 'security', 'Encryption', model.encryption, [
@@ -203,7 +243,7 @@ return view.extend({
                     h.roaming === '1' ? 'On' : h.roaming === '0' ? 'Off' : null,
                     h.timestamp ? new Date(h.timestamp * 1000).toLocaleString() : null])));
             const discovery = section(content, 'Discover wired access points',
-                'Open a three-minute window, then run mesh-sync pair on the new AP. Its local ID, Wi-Fi targets and receiver must already be configured. Use trusted HTTPS.');
+                'Open a three-minute window, then select Start pairing under Network → Mesh node on the new AP (or run mesh-sync pair there). Choose its node ID and networks on that page first. Use trusted HTTPS.');
             const toggle = button('Start discovery', 'action', () => run(open ? 'close' : 'discover', {}));
             const timer = el('p'), peers = el('p'), list = el('div');
             let open = false, session = null;

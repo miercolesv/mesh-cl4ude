@@ -61,6 +61,7 @@ if theme:
     styles = '<style>' + (css / 'cascade.css').read_text() + '</style>'
     styles += '<style media="only screen and (max-device-width: 854px)">' + (css / 'mobile.css').read_text() + '</style>'
 manage = (root / 'packages/luci-app-mesh/files/manage.js').read_text()
+node = (root / 'packages/luci-app-mesh-ap/files/node.js').read_text()
 dark = 'true' if theme and theme.endswith('-dark') else 'false'
 out.write_text('<!doctype html><html data-darkmode="' + dark + '">'+"""<meta charset=utf-8>
 <meta name=viewport content="width=device-width,initial-scale=1">
@@ -69,7 +70,27 @@ out.write_text('<!doctype html><html data-darkmode="' + dark + '">'+"""<meta cha
 <p>Offline preview · Synthetic readings · No changes reach a router</p>
 <button class="cbi-button" id="monitor">Mesh topology</button>
 <button class="cbi-button" id="manage">Mesh Wi-Fi</button>
-<div id="app"></div><div id="modal"></div></div><script>
+<button class="cbi-button" id="node">Mesh node</button>
+<button class="cbi-button" id="first">First run</button>
+<div id="notes"></div><div id="app"></div><div id="modal"></div></div><script>
+// Minimal stand-ins for the LuCI runtime: E(), _(), L.url, String.format.
+window._ = s => s;
+String.prototype.format = function(...a) { let i = 0; return this.replace(/%s/g, () => a[i++]); };
+const L = { url: p => '#' + p };
+function E(tag, attrs, children) {
+    const n = document.createElement(tag);
+    if (Array.isArray(attrs) || typeof attrs !== 'object' || attrs instanceof Node) { children = attrs; attrs = {}; }
+    for (const [k, v] of Object.entries(attrs || {})) {
+        if (v == null) continue;
+        if (typeof v === 'function') n.addEventListener(k, v);
+        else n.setAttribute(k, v);
+    }
+    const add = c => { if (c == null || c === '') return; if (Array.isArray(c)) c.forEach(add);
+        else n.append(c instanceof Node ? c : String(c)); };
+    add(children);
+    return n;
+}
+let firstRun = false, nodeConf = {id:'hall', targets:['wifinet2','wifinet3']};
 const nodes = """ + json.dumps(nodes).replace('<', r'\u003c') + """;
 const meta = {ssid:'Home', encryption:'psk2+ccmp',revision:2,canary:'floor1',controller:'flint',
     previous:{ssid:'Home',encryption:'psk2'},history:[
@@ -81,9 +102,30 @@ nodes[1].observed = {state:'inferred',parent:'flint',parent_port:'lan1',port:'et
 nodes[1].sync = {revision:2,state:'inactive',age:4,missing:[{section:'wifinet3',why:'radio-down'}]};
 let discovery = {seconds:0,offers:[],hints:['192.0.2.34']};
 const modal=document.querySelector('#modal');
-const ui={showModal(title,items){modal.replaceChildren(...items)},hideModal(){modal.replaceChildren()}};
+const notes=document.querySelector('#notes');
+const ui={showModal(title,items){modal.replaceChildren(...items)},hideModal(){modal.replaceChildren()},
+    addNotification(t,node,cls){notes.replaceChildren(E('div',{'class':'alert-message '+(cls||'')},node))},
+    createHandlerFn(ctx,fn){return ev=>fn.call(ctx,ev)}};
 let pending;
-const rpc={declare:({method})=>async(...args)=>{
+const rpc={declare:({object,method})=>async(...args)=>{
+    if(object==='meshnode'){
+        if(method==='status')return {node:{...nodeConf,controller:false,canary:null,steering:'shadow'},
+            sync:{revision:2,pending:null,failed:null,enrolled:true},
+            sections:[
+                {section:'wifinet2',device:'radio0',band:'2g',ssid:'Home',encryption:'psk2+ccmp',selected:true,problem:null,state:'serving'},
+                {section:'wifinet3',device:'radio1',band:'5g',ssid:'Home',encryption:'psk2+ccmp',selected:true,problem:null,state:'radio-down'},
+                {section:'wifinet4',device:'radio0',band:'2g',ssid:'Recovery',encryption:'psk2',selected:false,
+                    problem:'hidden network; keep recovery networks out of sync',state:null}],
+            pair:{running:true,code:'0123456789abcdef0123456789abcdef',seconds:164,result:null},
+            surveys:[{dev:'phy1-ap0',age:300,channels:6,neighbors:4}],survey_running:false,
+            interfaces:[{dev:'phy0-ap0',frequency_mhz:2412,width:20},{dev:'phy1-ap0',frequency_mhz:5180,width:80}],
+            radios:[],services:{usteer:{running:1}},warnings:['radio1 is not up']};
+        if(method==='configure'){nodeConf={id:args[0],targets:args[1]};return {state:'saved'};}
+        if(method==='diag')return {text:'cudy,m3000-v2 · OpenWrt 25.12.6\\n\\nSync hall · verified r2\\n  wifinet3 PROBLEM radio-down'};
+        return {state:'started'};
+    }
+    if(method==='setup'){firstRun=false;return {state:'initialized'};}
+    if(method==='summary'&&firstRun)return {error:'controller-only',setup:{id:'flint',targets:['default_radio0','default_radio1'],enrolled:false,ssid:'Home'}};
     if(method==='status')return {nodes};
     if(method==='roaming')return {seen:90,revision:2,mode:'active',sources:['flint','floor1'],excluded:['hall'],
         steers:[{mac:'02:00:00:00:01:0c',from:'flint',to:'floor1',state:'submitted',age:12}],
@@ -114,8 +156,13 @@ const topology=(function(view,rpc,poll){
 const settings=(function(view,rpc,poll,ui){
 """ + manage + """
 })(view,rpc,poll,ui);
+const nodePage=(function(view,rpc,poll,ui){
+""" + node + """
+})(view,rpc,poll,ui);
 const app=document.querySelector('#app');
-document.querySelector('#manage').onclick=()=>app.replaceChildren(settings.render());
+document.querySelector('#manage').onclick=()=>{notes.replaceChildren();app.replaceChildren(settings.render());};
+document.querySelector('#node').onclick=()=>{notes.replaceChildren();nodePage.load().then(d=>app.replaceChildren(nodePage.render(d)));};
+document.querySelector('#first').onclick=()=>{firstRun=true;notes.replaceChildren();app.replaceChildren(settings.render());};
 document.querySelector('#monitor').onclick=()=>app.replaceChildren(topology.render());
 document.querySelector('#monitor').click();
 </script>""")

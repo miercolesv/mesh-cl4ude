@@ -23,7 +23,8 @@
             "ubus": {
                 "meshsync": [
                     "submit",
-                    "result"
+                    "result",
+                    "setup"
                 ]
             }
         }

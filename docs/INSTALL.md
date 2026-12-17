@@ -5,7 +5,8 @@ Choose the path that matches the Flint. A brand new attic AP can join an existin
 | Starting point | Order |
 | --- | --- |
 | Flint already has a published profile, new WR3000H has no mesh packages | [1. Check the existing mesh](#1-check-the-existing-mesh) → [2. Install packages](#2-install-packages) → [3. Prepare the new AP](#3-prepare-the-new-ap) → [4. Pair and enroll](#4-pair-and-enroll) → [5. Verify](#5-verify) |
-| All devices are new to mesh-code | [2. Install packages](#2-install-packages) → [6. Bootstrap a new house](#6-bootstrap-a-new-house). Section 6 tells you when to use sections 3–5. |
+| All devices are new to mesh-code, using LuCI | Follow the [install and use guide](GUIDE.md#install-in-a-new-house). |
+| All devices are new to mesh-code, command line only | [2. Install packages](#2-install-packages) → [6. Bootstrap a new house](#6-bootstrap-a-new-house). Section 6 tells you when to use sections 3–5. |
 
 **Scope.** Start with vanilla OpenWrt, root SSH access, working package feeds and wired management. The Flint 2 is the only router and DHCP server. Each Cudy already bridges its APs to LAN, has a unique stable management IPv4 address and can reach the Flint. Pairing needs the same IPv4 subnet and broadcast domain. Configure these basics first. The packages do not convert a factory router into a dumb AP.
 
@@ -173,7 +174,7 @@ Run the correction only if needed. Confirm association, DHCP and connectivity on
 
 ## 6. Bootstrap a new house
 
-**Only for an uninitialized controller and new APs.** Version 0.6.0 and later need a configured first AP (canary) and a published revision before LuCI pairing can add more nodes. Bootstrap floor1 manually once. Avoid this procedure on a Flint that already has revision 1.
+**Command-line alternative.** From 0.7.0 the whole first-time setup can be done in LuCI: see [the guide](GUIDE.md#install-in-a-new-house). Use the steps below only without LuCI, on an uninitialized controller and new APs. Avoid this procedure on a Flint that already has revision 1.
 
 1. Complete the fresh package installs in section 2. Run section 3 on floor1 with `ID=floor1`. On the Flint run `mesh-sync list`. Check that default_radio0 and default_radio1 are enabled, protected main APs with matching credentials. Adjust the example names throughout if necessary.
 2. **Flint SSH** — set the first AP address and verified uplink. This block stops if existing configuration is found.

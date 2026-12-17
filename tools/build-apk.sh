@@ -37,7 +37,7 @@ cat > "$tmp/controller.sh" <<'EOF'
 exit 0
 EOF
 
-for name in mesh-agent mesh-controller luci-app-mesh mesh-sync; do
+for name in mesh-agent mesh-controller luci-app-mesh luci-app-mesh-ap mesh-sync; do
     root="$tmp/$name"
     deps='ucode ucode-mod-fs'
     scripts=''
@@ -60,6 +60,13 @@ for name in mesh-agent mesh-controller luci-app-mesh mesh-sync; do
         install -Dm755 "$src/mesh-sync" "$root/usr/bin/mesh-sync"
         install -Dm755 "$src/init" "$root/etc/init.d/meshsync"
         install -Dm600 "$src/main.uc" "$root/usr/share/mesh-sync/main.uc" ;;
+      luci-app-mesh-ap)
+        deps="$deps mesh-sync mesh-agent luci-base rpcd-mod-ucode ucode-mod-uci"
+        scripts="--script post-install:$tmp/luci.sh --script post-upgrade:$tmp/luci.sh"
+        install -Dm644 "$src/meshnode" "$root/usr/share/rpcd/ucode/meshnode"
+        install -Dm644 "$src/node.js" "$root/www/luci-static/resources/view/network/mesh-node.js"
+        install -Dm644 "$src/menu.json" "$root/usr/share/luci/menu.d/$name.json"
+        install -Dm644 "$src/acl.json" "$root/usr/share/rpcd/acl.d/$name.json" ;;
       luci-app-mesh)
         deps="$deps mesh-controller luci-base rpcd-mod-ucode ucode-mod-uci"
         scripts="--script post-install:$tmp/luci.sh --script post-upgrade:$tmp/luci.sh"

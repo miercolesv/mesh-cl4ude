@@ -400,6 +400,65 @@ exec "$d/exec" receive
         self.assertEqual(summary['ssid'], 'Baseline')
         self.assertEqual(summary['previous']['ssid'], self.new['ssid'])
 
+    def test_first_ap_from_luci(self):
+        # A controller just set up from LuCI: revision 0, no canary, no APs.
+        d = self.base / 'flint'
+        script = d / 'test.uc'
+        script.write_text(script.read_text().replace('/etc/init.d/meshmon reload', 'true'))
+        conf = d / 'meshsync'
+        conf.write_text(conf.read_text().replace(" option canary 'hall'\n", ''))
+        (d / 'meshmon').write_text("config node 'flint'\n option host 'local'\n")
+        self.assertEqual(self.web('preview', 0, ssid='X', encryption='psk2', key='')['state'], 'add-first-ap')
+        self.assertEqual(self.web('discover', 0)['state'], 'searching')
+        data = dict(id='floor1', host='floor1', label='First floor', parent='flint', port='wan')
+        r = self.web('probe', 0, **data)
+        self.assertEqual(r['state'], 'review')
+        self.assertEqual(self.web('enroll', 0, token=r['token'])['state'], 'verified')
+        self.assertIn("option canary 'floor1'", conf.read_text())
+        desired = json.loads((d / 'data/desired.json').read_text())
+        self.assertEqual(desired['revision'], 1)
+        self.assertEqual(desired['history'][-1]['action'], 'publish')
+        self.assertEqual(json.loads((self.base / 'floor1/data/agent.json').read_text())['revision'], 1)
+        # Baseline settings already matched, so nothing reloaded anywhere.
+        self.assertFalse((self.base / 'floor1/reloads').exists())
+        self.assertFalse((d / 'reloads').exists())
+        self.assertIn('floor1 verified', self.call('status'))
+
+    def test_setup_controller_from_luci(self):
+        d = self.base / 'flint'
+        for f in ('desired.json', 'draft.json'):
+            (d / 'data' / f).unlink()
+        conf = d / 'meshsync'
+        conf.write_text(conf.read_text().replace(" option controller '1'\n", '').replace(" option canary 'hall'\n", ''))
+        (d / 'meshmon').unlink()
+        keygen = self.base / 'dropbearkey'
+        keygen.write_text('#!/bin/sh\nwhile [ $# -gt 0 ]; do [ "$1" = -f ] && echo key > "$2"; shift; done\n')
+        keygen.chmod(0o700)
+        code = (SRC.parents[2] / 'luci-app-mesh/files/meshsync').read_text()
+        script = d / 'setup.uc'
+        script.write_text(code.replace("require('ubus').connect()", "({call:()=>({})})")
+                          .replace('/var/run/mesh-sync/', str(d) + '/run/')
+                          .replace('/etc/mesh-sync/', str(d) + '/data/')
+                          .replace("'/etc/config/meshmon'", f"'{d}/meshmon'")
+                          .replace('/etc/meshmon.key', str(d / 'meshmon.key'))
+                          .replace('/usr/bin/dropbearkey', str(keygen))
+                          .replace('/usr/bin/mesh-sync init', str(d / 'exec') + ' init')
+                          .replace("'/etc/init.d/meshmon enable; /etc/init.d/meshmon restart; /etc/init.d/meshsync enable; /etc/init.d/meshsync restart'", "'true'")
+                          .replace('uci.cursor()', f"uci.cursor('{d}', '{d}/delta')")
+                          .replace('return { meshsync:', 'let api = { meshsync:') +
+                          '\nprint(sprintf("%J", api.meshsync[ARGV[0]].call({args:{}})));')
+        call = lambda m: json.loads(subprocess.check_output(UC + [script, m], text=True))
+        before = call('summary')
+        self.assertEqual(before['error'], 'controller-only')
+        self.assertEqual((before['setup']['id'], before['setup']['targets']), ('flint', ['main']))
+        self.assertEqual(call('setup'), dict(state='initialized'))
+        self.assertIn("option controller '1'", conf.read_text())
+        self.assertIn("option host 'local'", (d / 'meshmon').read_text())
+        self.assertTrue((d / 'meshmon.key').exists() and (d / 'data/key').exists())
+        self.assertEqual(json.loads((d / 'data/desired.json').read_text())['revision'], 0)
+        self.assertEqual(call('summary')['revision'], 0)
+        self.assertEqual(call('setup')['error'], 'already-initialized')
+
     def test_ui_enroll(self):
         d = self.base / 'flint'
         script = d / 'test.uc'

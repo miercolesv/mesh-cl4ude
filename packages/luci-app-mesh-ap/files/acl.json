@@ -1,0 +1,23 @@
+{
+    "luci-app-mesh-ap": {
+        "description": "Choose this node's mesh Wi-Fi sections, pair it with the controller, set steering and run surveys",
+        "read": {
+            "ubus": {
+                "meshnode": [
+                    "status",
+                    "diag"
+                ]
+            }
+        },
+        "write": {
+            "ubus": {
+                "meshnode": [
+                    "configure",
+                    "pair",
+                    "steering",
+                    "survey"
+                ]
+            }
+        }
+    }
+}

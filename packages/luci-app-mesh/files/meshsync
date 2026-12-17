@@ -5,7 +5,7 @@ const run = '/var/run/mesh-sync/';
 
 function read(path) {
     let raw = fs.readfile(path);
-    return raw ? json(raw) : null;
+    try { return raw ? json(raw) : null; } catch (e) { return null; }
 }
 // Passive hints only. Host addresses are untrusted, may use another alias
 // for an enrolled node, and are never used as SSH targets automatically.
@@ -25,11 +25,24 @@ function hints() {
     return out;
 }
 
+function shell(cmd) {
+    let p = fs.popen(cmd + ' 2>&1', 'r'), out = p ? p.read('all') : '';
+    let rc = p ? p.close() : -1;
+    return { rc, out:trim(substr(out || '', 0, 4096)) };
+}
+// What the setup panel needs before this router is a controller.
+function setupInfo(c, cfg) {
+    let agent = null;
+    try { agent = read('/etc/mesh-sync/agent.json'); } catch (e) {}
+    return { id:cfg?.id ?? null, targets:type(cfg?.target) == 'array' ? cfg.target : [],
+        enrolled:!!agent?.epoch, ssid:type(cfg?.target) == 'array' ? c.get('wireless', cfg.target[0], 'ssid') : null };
+}
+
 function summary() {
     let c = uci.cursor(), cfg = c.get_all('meshsync', 'local');
-    if (cfg?.controller != '1') return { error:'controller-only' };
+    if (cfg?.controller != '1') return { error:'controller-only', setup:setupInfo(c, cfg) };
     let d = read('/etc/mesh-sync/desired.json');
-    if (!d) return { error:'initialize-first' };
+    if (!d) return { error:'initialize-first', setup:setupInfo(c, cfg) };
     let nodes = [], now = clock(true)[0];
     c.foreach('meshmon', 'node', function(n) {
         let id = n['.name'];
@@ -97,8 +110,43 @@ function result(req) {
     if (reply && reply.id === req.args.id) return reply.result;
     return { state:fs.stat(run + 'queue') ? 'running' : 'expired' };
 }
+// Make this router the controller: monitoring entry, two restricted SSH
+// keys, controller flag and the baseline profile from its first Wi-Fi target.
+// Nothing is sent to any AP until the first one is enrolled.
+function setup() {
+    let c = uci.cursor(), cfg = c.get_all('meshsync', 'local');
+    let targets = type(cfg?.target) == 'array' ? cfg.target : [];
+    if (!cfg?.id || !length(targets) || !match(targets[0], /^[a-zA-Z0-9_]+$/)) return { error:'configure-node-first' };
+    if (fs.stat('/etc/mesh-sync/desired.json') || fs.stat('/etc/mesh-sync/draft.json')) return { error:'already-initialized' };
+    if (read('/etc/mesh-sync/agent.json')?.epoch) return { error:'enrolled-with-another-controller' };
+    if (!fs.stat('/etc/config/meshmon')) fs.writefile('/etc/config/meshmon', '');
+    let local = null;
+    c.foreach('meshmon', 'node', function(n) { if (n.host === 'local') local = n['.name']; });
+    if (local && local !== cfg.id) return { error:'monitoring-uses-another-id', id:local };
+    if (!local) {
+        c.set('meshmon', cfg.id, 'node');
+        c.set('meshmon', cfg.id, 'host', 'local');
+        if (!c.commit('meshmon')) return { error:'save-failed' };
+    }
+    fs.mkdir('/etc/mesh-sync', 0700);
+    for (let key in ['/etc/meshmon.key', '/etc/mesh-sync/key'])
+        if (!fs.stat(key) && shell('umask 077; /usr/bin/dropbearkey -t ed25519 -f ' + key).rc)
+            return { error:'key-generation-failed' };
+    c.set('meshsync', 'local', 'controller', '1');
+    if (!c.commit('meshsync')) return { error:'save-failed' };
+    let r = shell('/usr/bin/mesh-sync init ' + targets[0]);
+    if (r.rc) {
+        c.delete('meshsync', 'local', 'controller');
+        c.commit('meshsync');
+        return { error:r.out || 'init-failed' };
+    }
+    shell('/etc/init.d/meshmon enable; /etc/init.d/meshmon restart; /etc/init.d/meshsync enable; /etc/init.d/meshsync restart');
+    return { state:'initialized' };
+}
+
 return { meshsync: {
     summary: { call:summary },
+    setup: { call:setup },
     submit: { args:{ action:'', payload:'' }, call:submit },
     result: { args:{ id:'' }, call:result }
 } };

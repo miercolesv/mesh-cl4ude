@@ -9,6 +9,7 @@
 | Active steering | Optional. The controller becomes the only steering authority and sends voluntary 802.11v requests. Each AP measures its own clients with beacon requests, so usteer is stopped on the APs that take part. See [STEERING.md](STEERING.md#active-steering). |
 | Diagnostics | `mesh-diag` on any node reports radio, hostapd, sync, service and resource state. The output is safe to share. See [TOOLS.md](TOOLS.md). |
 | Channels | `mesh-radio survey` measures one radio. LuCI then compares channels for that AP automatically. See [RADIO.md](RADIO.md). |
+| LuCI setup | New **Network → Mesh node** page on every node (package luci-app-mesh-ap): choose the node's networks, pair, switch steering, run surveys and diagnostics. **Mesh Wi-Fi** can set up a new controller, and enrolling the first AP publishes revision 1. |
 | Packaging | The agent depends on `ucode-mod-uloop`. luci-app-mesh clears the LuCI menu cache and reloads rpcd after install. mesh-controller restarts monitoring after an upgrade, which is read-only. mesh-sync has no hook, because restarting its watchdog during a confirmation window would roll the change back. |
 
 ## Order
