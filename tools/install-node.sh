@@ -59,7 +59,7 @@ case "$node" in *@*) ;; *) target="root@$node" ;; esac
 # shellcheck disable=SC2086 # $files holds one word per package path
 scp -O $files "$target:/tmp/"
 cmd="apk update && apk add ucode-mod-socket ucode-mod-digest ucode-mod-uloop && apk add --allow-untrusted$remote"
-[ "$restart" = 1 ] && cmd="$cmd && /etc/init.d/meshsync restart"
+[ "$restart" = 1 ] && cmd="$cmd && { [ -z \"\$(uci -q get meshsync.local.id)\" ] || /etc/init.d/meshsync restart; }"
 cmd="$cmd && apk info -v | grep -E '^(mesh-|luci-app-mesh)'"
 # shellcheck disable=SC2029 # the command is meant to be built here and run there
 ssh "$target" "$cmd"

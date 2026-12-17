@@ -24,5 +24,7 @@ start_service() {
 }
 
 stop_service() {
+    # Nothing to abort on a node that has no mesh identity yet.
+    [ -n "$(uci -q get meshsync.local.id)" ] || return 0
     /usr/bin/mesh-sync abort
 }
