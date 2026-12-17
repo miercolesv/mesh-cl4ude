@@ -1,5 +1,7 @@
 # mesh-code
 
+**[Start here · Install from scratch or add a new WR3000H](docs/INSTALL.md)** · Copy-and-paste commands for the Flint 2 and wired Cudy APs, including how to diagnose an inactive sync target.
+
 **[0.6.0 · Upgrade, discover and pair APs](docs/DISCOVERY.md)** · Native LuCI discovery, one-time pairing and learned wired paths. Upgrade the Flint first. Existing APs keep their keys.
 
 **[0.5.0 · Voluntary roaming trial and radio advice](docs/TRIAL.md)** — isolated one-client test, measured packet gaps, and native LuCI channel comparisons. Installation leaves normal roaming in shadow mode.

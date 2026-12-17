@@ -2,6 +2,8 @@
 
 Use this on an existing, initialized mesh with a published profile. The controller and APs stay in their current roles. Keep usteer running. Pairing is independent of the roaming trial.
 
+**No mesh packages on the new AP?** Follow the [installation guide](INSTALL.md) for a new AP or a completely new controller. The commands below upgrade existing nodes only.
+
 ## Upgrade existing nodes
 
 Use a wired management connection. Wait for any rollout to finish. Back up the existing configuration and keep the previous packages. The four development APKs are unsigned. Check them against a trusted build before using `--allow-untrusted`. The new mesh-sync uses the OpenWrt packages ucode-mod-socket and ucode-mod-digest. The commands below install those from your configured feeds first.

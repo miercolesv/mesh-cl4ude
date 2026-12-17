@@ -1,12 +1,14 @@
 # Home mesh handout · v0.6.0
 
-**13 December 2026 · OpenWrt 25.12.6 · [Installed baseline source](https://github.com/miercolesv/mesh-code/commit/be255b4d3f8c6ed00981c2d21766fa0df6222912)**
+**17 December 2026 · OpenWrt 25.12.6 · [Installed baseline source](https://github.com/miercolesv/mesh-code/commit/be255b4d3f8c6ed00981c2d21766fa0df6222912)**
 
-**[Upgrade and pair the new AP](DISCOVERY.md) independently of walk testing.** Keep usteer enabled. Mesh roaming runs in shadow mode. It records which moves it would suggest and watches for subsequent associations. It sends no steering requests.
+**[Upgrade and pair the new AP](INSTALL.md) independently of walk testing.** Keep usteer enabled. Mesh roaming runs in shadow mode. It records which moves it would suggest and watches for subsequent associations. It sends no steering requests.
 
 ## What has been verified
 
-- **On the routers** — all three managed nodes reported live telemetry. The first shared Wi-Fi profile was published as revision 1. All three returned `verified` with no changes needed. That establishes a baseline. A password change, automatic rollback and offline catch-up still need hardware trials.
+- **Latest check, 17 December** — the new attic WR3000H is installed physically and has no mesh packages yet. The Flint reports 0.4.0 for the controller, agent and LuCI, with mesh-sync 0.3.1. All three original nodes report telemetry. Revision 1 shows floor1 verified, hall inactive and flint queued. Only the 2.4 GHz radio appeared on hall. All three were excluded from the roaming evaluation. [Check hall before enrollment](INSTALL.md#1-check-the-existing-mesh).
+
+- **Initial baseline** — all three managed nodes reported live telemetry. The first shared Wi-Fi profile was published as revision 1. All three returned `verified` with no changes needed. That establishes a baseline. A password change, automatic rollback and offline catch-up still need hardware trials.
 - **In development** — v0.4.0 passed 38 automated tests and desktop and mobile LuCI checks with synthetic data. The operator reported the 0.4.0 update installed. The walk test is pending. The [0.5.0 lab trial](TRIAL.md) is optional and has no hardware validation yet.
 
 - **0.6.0** adds temporary pairing, passive usteer peer visibility and wired path inference. The hardware rollout is pending.
@@ -20,16 +22,16 @@ The Flint 2 routes traffic, runs the controller and provides Wi-Fi. All other AP
 | `flint` | Ground floor, living room · Flint 2 | Root | `default_radio0`, `default_radio1` |
 | `hall` | Ground floor, entrance hall · M3000 | Direct to Flint | `wifinet2`, `wifinet3` |
 | `floor1` | First floor, near the middle · WR3000H | Direct to Flint, 2.5 Gbps observed | `wifinet2`, `wifinet3` |
-| Future `attic` | Archer C7 awaiting replacement by a second WR3000H | 1 Gbps via `floor1` in the last reported layout | Outside the managed group |
+| `attic` | Second WR3000H, attic | Confirm direct Flint cable or cascade via `floor1` | Inspect locally before enrollment |
 
-Only the main dual-band network is shared. Each current node has a separate hidden emergency network. Keep those sections outside sync. On the Cudys the emergency section is `wifinet4`. On the Flint it is `wifinet2`. **Never copy the Flint's section list to the Cudys.** A radio reload can briefly interrupt every SSID on the radio.
+Only the main dual-band network is shared. Each current node has a separate hidden emergency network. Keep those sections outside sync. On hall and floor1 the emergency section is `wifinet4`. Check the attic device separately. On the Flint it is `wifinet2`. **Never copy the Flint's section list to the Cudys.** A radio reload can briefly interrupt every SSID on the radio.
 
-The hall link has negotiated both 100 Mbps and 2.5 Gbps. Record its speed before each test. Check the cable and terminations if it drops again. A future direct attic cable would free up a different layout, with the hall on a gigabit port. Update the configured parent only after physically moving a cable. Verify the replacement AP's SSH identity and local target names before [pairing it](DISCOVERY.md#add-the-attic-wr3000h).
+The latest hall sample shows 1 Gbps full duplex on inferred eth0. Earlier samples included 100 Mbps and 2.5 Gbps. Record its speed before each test. Check the cable and terminations if it drops again. A future direct attic cable would free up a different layout, with the hall on a gigabit port. Update the configured parent only after physically moving a cable. Verify the replacement AP's SSH identity and local target names before [pairing it](DISCOVERY.md#add-the-attic-wr3000h).
 
 ## Before the walk
 
 1. On each device run `apk info -v | grep -E '^(mesh-|luci-app-mesh-)'` to check versions. The walk test works with 0.4.0 or later. Follow the [0.6.0 upgrade commands](DISCOVERY.md#upgrade-existing-nodes) for automatic discovery. The development APKs are unsigned.
-2. On the Flint run the checks below. Expect each managed node to verify the same desired revision. Confirm three reporting nodes and review any excluded APs. An old agent can still report basic telemetry.
+2. On the Flint run the checks below. Expect each managed node to verify the same desired revision. Confirm three reporting nodes before enrollment and four afterwards and review any excluded APs. An old agent can still report basic telemetry.
 3. In **LuCI → Status → Mesh topology → Clients**, identify the test phone using the MAC it uses for this network. Open **Roaming** on a second device so the results stay visible.
 
 ```sh
