@@ -17,7 +17,8 @@ You need:
 - Each Cudy already set up as a bridged (dumb) AP with its own fixed LAN IPv4 address, cabled to the Flint and on the same subnet. The packages do not convert a router into a dumb AP.
 - The Flint as the only router and DHCP server.
 - A wired computer for administration, so a Wi-Fi reload cannot cut you off.
-- The mesh-0.7.0.zip bundle: four APKs, SHA256SUMS, INSTALL.md, UPGRADE.md and three helper scripts.
+- A Linux or macOS computer with OpenSSH (`ssh`, `scp`) and root key or password login to each router. Python 3 only for the optional walk-test tools.
+- The mesh-0.7.0.zip bundle: four APKs, SHA256SUMS, `install-node.sh`, the guides and the walk-test tools.
 
 Save a private backup of each router first (System → Backup / Flash firmware). Backups and /etc/mesh-sync can hold Wi-Fi keys, so never post them.
 
@@ -27,27 +28,15 @@ The commands below use example addresses: Flint `192.0.2.1`, hall `192.0.2.2`, f
 
 Use this when the Flint already has a published profile, for example revision 1. Keep your IDs, keys, targets and canary. Don’t reinitialize or republish. Wait until `mesh-sync status` shows no rollout in progress.
 
-1. Open PowerShell in the extracted mesh-0.7.0 folder.
-2. Paste the block below, with your addresses. It checks each APK against SHA256SUMS and copies the files. It installs the new dependency, then installs the packages. It upgrades the Flint first, because older controllers reject newer agent streams.
+1. Open a terminal on your Linux or macOS computer in the extracted mesh-0.7.0 folder.
+2. Run the lines below one at a time, with your addresses. `install-node.sh` checks each APK against SHA256SUMS, copies it over SSH and installs it with the new dependency. Upgrade the Flint first, because older controllers reject newer agent streams.
 
-```powershell
-$Flint = '192.0.2.1'
-$APs = @('192.0.2.2', '192.0.2.3', '192.0.2.4')
-foreach ($Node in @($Flint) + $APs) {
-    $Packages = @('mesh-agent', 'mesh-sync')
-    if ($Node -eq $Flint) { $Packages += @('mesh-controller', 'luci-app-mesh') }
-    $Files = @($Packages | ForEach-Object { "$_-0.7.0-r1.apk" })
-    foreach ($File in $Files) {
-        $Hash = (Get-FileHash -LiteralPath $File -Algorithm SHA256).Hash.ToLower()
-        if ((Get-Content ./SHA256SUMS) -notcontains "$Hash  $File") { throw "Check $File" }
-    }
-    scp -O @Files "root@${Node}:/tmp/"
-    if ($LASTEXITCODE) { throw "Copy failed on $Node" }
-    $Remote = ($Files | ForEach-Object { "/tmp/$_" }) -join ' '
-    ssh "root@$Node" "apk update && apk add ucode-mod-uloop && apk add --allow-untrusted $Remote && /etc/init.d/meshsync restart"
-    if ($LASTEXITCODE) { throw "Check $Node before continuing" }
-}
-ssh "root@$Flint" '/etc/init.d/meshmon restart && mesh-sync status'
+```sh
+sh install-node.sh --controller --restart 192.0.2.1    # Flint
+sh install-node.sh --restart 192.0.2.2                 # hall
+sh install-node.sh --restart 192.0.2.3                 # floor1
+sh install-node.sh --restart 192.0.2.4                 # attic, if it already runs mesh-code
+ssh root@192.0.2.1 '/etc/init.d/meshmon restart && mesh-sync status'
 ```
 
 3. Refresh LuCI with Ctrl+F5.
@@ -66,7 +55,12 @@ The APKs are unsigned development builds, so `--allow-untrusted` is needed. Use 
 
 A new controller needs one AP set up by hand (the canary, the first AP to receive each change) and one published profile. After that, the remaining APs join through LuCI (next section). The example uses floor1 as the first AP.
 
-**1. Install the packages.** Run the upgrade block above without the final `meshsync restart` steps, or copy the APKs by hand and run `apk add --allow-untrusted /tmp/*.apk` on each node after `apk update && apk add ucode-mod-socket ucode-mod-digest ucode-mod-uloop`.
+**1. Install the packages.** From the extracted mesh-0.7.0 folder:
+
+```sh
+sh install-node.sh --controller 192.0.2.1    # Flint
+sh install-node.sh 192.0.2.3                 # floor1, then each other AP
+```
 
 **2. Pick the Wi-Fi sections on the first AP.** On floor1 run `mesh-sync list`. Choose the two main AP sections, one per band, that are enabled, not hidden and protected with WPA2 or WPA3. Leave out guest and hidden recovery networks. Then, replacing the two names:
 
@@ -132,7 +126,7 @@ Check that floor1 and flint report `ready` and that the interface names are righ
 
 This adds a Cudy AP such as the attic WR3000H to a house that already has a published profile. It needs no key copying.
 
-1. Install mesh-agent and mesh-sync on the new AP, as in the upgrade block above.
+1. Install the AP packages from the extracted mesh-0.7.0 folder: `sh install-node.sh 192.0.2.4`.
 2. On the new AP run `mesh-sync list` and pick its two main sections. Then run the step 2 block from “Install in a new house” with `ID=attic` and those names.
 3. On the Flint open **LuCI → Network → Mesh Wi-Fi** over HTTPS and select **Start discovery**. The window stays open for three minutes.
 4. On the new AP run `mesh-sync pair` and leave the terminal open. It prints a one-time code. Keep it private.

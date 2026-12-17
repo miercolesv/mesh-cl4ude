@@ -55,60 +55,30 @@ Use the extracted **mesh-0.7.0.zip** package bundle. It contains four unsigned d
 | Flint 2 | mesh-agent, mesh-controller, mesh-sync, luci-app-mesh | meshsync, meshmon, rpcd |
 | M3000, first and second WR3000H | mesh-agent, mesh-sync | meshsync on existing APs. Section 3 starts it on a new AP. |
 
-**Windows PowerShell** — open the extracted folder. Replace the four example addresses. Keep this window open for the commands below.
-
-```powershell
-$Flint  = '192.0.2.1'
-$Hall   = '192.0.2.2'
-$Floor1 = '192.0.2.3'
-$Attic  = '192.0.2.4'
-
-function Install-MeshNode {
-    param([string]$Address, [switch]$Controller, [switch]$Existing)
-    $Names = @('mesh-agent','mesh-sync')
-    if ($Controller) { $Names += @('mesh-controller','luci-app-mesh') }
-    $Files = @($Names | ForEach-Object { "${_}-0.7.0-r1.apk" })
-    foreach ($File in $Files) {
-        if (-not (Test-Path -LiteralPath $File)) { throw "Missing $File" }
-        if (Test-Path -LiteralPath './SHA256SUMS') {
-            $Hash = (Get-FileHash -LiteralPath $File -Algorithm SHA256).Hash
-            if ((Get-Content ./SHA256SUMS) -notcontains "$Hash  $File") { throw "Check $File" }
-        }
-    }
-    scp -O @Files "root@${Address}:/tmp/"
-    if ($LASTEXITCODE) { throw "Copy failed on $Address" }
-    $Paths = ($Files | ForEach-Object { "/tmp/$_" }) -join ' '
-    $Command = "apk update && apk add ucode-mod-socket ucode-mod-digest ucode-mod-uloop && apk add --allow-untrusted $Paths"
-    if ($Existing) { $Command += ' && /etc/init.d/meshsync restart' }
-    if ($Controller -and $Existing) { $Command += ' && /etc/init.d/meshmon restart' }
-    if ($Controller) { $Command += ' && /etc/init.d/rpcd restart' }
-    ssh "root@$Address" $Command
-    if ($LASTEXITCODE) { throw "Check installation on $Address before continuing" }
-}
-```
+**Linux or macOS terminal** — open the extracted folder. `install-node.sh` checks each APK against SHA256SUMS, copies it with `scp -O`, installs the dependencies from the signed feeds and then the packages. `--controller` adds the Flint packages. `--restart` restarts the receiver on a node that already runs mesh-code.
 
 Verify new SSH host fingerprints from the device through a trusted channel. If an address was reused from the Archer, investigate any changed fingerprint. Do not bypass host checking. If your SCP client lacks the legacy `-O` option, use a current OpenSSH client with legacy SCP support.
 
 **Existing house with a new attic AP** — run one line at a time. Skip devices already fully on 0.7.0. Upgrade the Flint before any agent because older controllers reject v3 snapshots. The last restart reconnects the upgraded agents.
 
-```powershell
-Install-MeshNode $Flint -Controller -Existing
-Install-MeshNode $Floor1 -Existing
-Install-MeshNode $Hall -Existing
-Install-MeshNode $Attic
-ssh "root@$Flint" '/etc/init.d/meshmon restart && mesh-sync status'
-ssh "root@$Attic"
+```sh
+sh install-node.sh --controller --restart 192.0.2.1   # Flint
+sh install-node.sh --restart 192.0.2.3                # floor1
+sh install-node.sh --restart 192.0.2.2                # hall
+sh install-node.sh 192.0.2.4                          # attic, new
+ssh root@192.0.2.1 '/etc/init.d/meshmon restart && mesh-sync status'
+ssh root@192.0.2.4
 ```
 
 If the old nodes are already current, just run the attic install and SSH lines. Refresh LuCI with Ctrl+F5 after upgrading. Proceed to section 3.
 
 **Entirely new house only** — use this block instead of the previous block, then jump to section 6.
 
-```powershell
-Install-MeshNode $Flint -Controller
-Install-MeshNode $Floor1
-Install-MeshNode $Hall
-Install-MeshNode $Attic
+```sh
+sh install-node.sh --controller 192.0.2.1
+sh install-node.sh 192.0.2.3
+sh install-node.sh 192.0.2.2
+sh install-node.sh 192.0.2.4
 ```
 
 ## 3. Prepare the new AP

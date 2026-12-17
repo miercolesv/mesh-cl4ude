@@ -8,25 +8,13 @@ Use this on an existing, initialized mesh with a published profile. The controll
 
 Use a wired management connection. Wait for any rollout to finish. Back up the existing configuration and keep the previous packages. The four development APKs are unsigned. Check them against a trusted build before using `--allow-untrusted`. The new mesh-sync uses the OpenWrt packages ucode-mod-socket and ucode-mod-digest. The commands below install those from your configured feeds first.
 
-Run in PowerShell in the extracted ZIP folder after replacing the three addresses. Upgrade the controller first. Version 0.6 reads all previous streams. Older controllers reject the new bridge records.
+Run in a Linux or macOS terminal in the extracted ZIP folder after replacing the three addresses. Upgrade the controller first. Version 0.6 reads all previous streams. Older controllers reject the new bridge records.
 
-```powershell
-$Flint = '192.0.2.1'
-$Hall = '192.0.2.2'
-$Floor1 = '192.0.2.3'
-foreach ($Node in @($Flint,$Hall,$Floor1)) {
-    $Packages = @('mesh-agent','mesh-sync')
-    if ($Node -eq $Flint) { $Packages += @('mesh-controller','luci-app-mesh') }
-    $Files = @($Packages | ForEach-Object { "$_-0.7.0-r1.apk" })
-    $Remote = ($Files | ForEach-Object { "/tmp/$_" }) -join ' '
-    scp -O @Files "root@${Node}:/tmp/"
-    if ($LASTEXITCODE) { throw "Copy failed on $Node" }
-    $Cmd = "apk update && apk add ucode-mod-socket ucode-mod-digest ucode-mod-uloop && apk add --allow-untrusted $Remote && /etc/init.d/meshsync restart"
-    if ($Node -eq $Flint) { $Cmd += ' && /etc/init.d/meshmon restart && /etc/init.d/rpcd restart' }
-    ssh "root@$Node" $Cmd
-    if ($LASTEXITCODE) { throw "Check $Node before continuing" }
-}
-ssh "root@$Flint" '/etc/init.d/meshmon restart && mesh-sync status'
+```sh
+sh install-node.sh --controller --restart 192.0.2.1   # Flint
+sh install-node.sh --restart 192.0.2.2                # hall
+sh install-node.sh --restart 192.0.2.3                # floor1
+ssh root@192.0.2.1 '/etc/init.d/meshmon restart && /etc/init.d/rpcd restart && mesh-sync status'
 ```
 
 The last restart opens new streams with the upgraded remote agents. Refresh LuCI after two samples. Leave the existing keys, sync revision and targets alone. The topology and pairing code never changes wireless settings. Restarting mesh-sync resumes normal reconciliation of any pending published profile.

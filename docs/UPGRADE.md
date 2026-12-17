@@ -15,27 +15,17 @@
 
 Upgrade the Flint first, then each AP, then restart monitoring once. Use wired management and wait until `mesh-sync status` shows no rollout in progress. The APKs are unsigned development builds. Check them against SHA256SUMS from your own trusted build.
 
-**Windows PowerShell** in the extracted mesh-0.7.0 folder. Replace the addresses and drop any AP you don't have.
+In a terminal on Linux or macOS, in the extracted mesh-0.7.0 folder, replace the addresses and leave out any AP you don't have:
 
-```powershell
-$Flint = '192.0.2.1'
-$APs = @('192.0.2.2', '192.0.2.3', '192.0.2.4')
-foreach ($Node in @($Flint) + $APs) {
-    $Packages = @('mesh-agent', 'mesh-sync')
-    if ($Node -eq $Flint) { $Packages += @('mesh-controller', 'luci-app-mesh') }
-    $Files = @($Packages | ForEach-Object { "$_-0.7.0-r1.apk" })
-    foreach ($File in $Files) {
-        $Hash = (Get-FileHash -LiteralPath $File -Algorithm SHA256).Hash.ToLower()
-        if ((Get-Content ./SHA256SUMS) -notcontains "$Hash  $File") { throw "Check $File" }
-    }
-    scp -O @Files "root@${Node}:/tmp/"
-    if ($LASTEXITCODE) { throw "Copy failed on $Node" }
-    $Remote = ($Files | ForEach-Object { "/tmp/$_" }) -join ' '
-    ssh "root@$Node" "apk update && apk add ucode-mod-uloop && apk add --allow-untrusted $Remote && /etc/init.d/meshsync restart"
-    if ($LASTEXITCODE) { throw "Check $Node before continuing" }
-}
-ssh "root@$Flint" '/etc/init.d/meshmon restart && mesh-sync status'
+```sh
+sh install-node.sh --controller --restart 192.0.2.1
+sh install-node.sh --restart 192.0.2.2
+sh install-node.sh --restart 192.0.2.3
+sh install-node.sh --restart 192.0.2.4
+ssh root@192.0.2.1 '/etc/init.d/meshmon restart && mesh-sync status'
 ```
+
+`install-node.sh` checks each APK against SHA256SUMS, copies it with `scp -O`, installs `ucode-mod-socket`, `ucode-mod-digest` and `ucode-mod-uloop` from the signed OpenWrt feeds and then the packages. It stops at the first error. From a checkout use `APK_DIR=dist tools/install-node.sh …` after building.
 
 Restarting meshsync is safe once no change is pending. It runs the same check as before. Refresh LuCI with Ctrl+F5.
 

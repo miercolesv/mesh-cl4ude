@@ -1,92 +1,87 @@
 # mesh-code
 
-One controller for every OpenWrt access point in the house. The Flint 2 manages the dumb wired APs and coordinates roaming between them on vanilla OpenWrt 25.12.6. It is the working implementation of the [mesh-system plan](https://github.com/miercolesv/mesh-system/blob/main/docs/MASTER_IMPLEMENTATION_PLAN.md).
+One controller for every OpenWrt access point in the house. The main router (here a GL.iNet Flint 2) manages the dumb wired APs (Cudy M3000 and WR3000H) and coordinates roaming between them. It runs on vanilla OpenWrt 25.12.6: no cloud, no reflashing and no extra daemons on the APs beyond a few ucode scripts. This repository implements the [mesh-system plan](https://github.com/miercolesv/mesh-system/blob/main/docs/MASTER_IMPLEMENTATION_PLAN.md).
 
-**[Install and use guide](docs/GUIDE.md)** · One walkthrough from installation to everyday use, roaming, channel surveys, troubleshooting and removal.
+**→ [Install and use guide](docs/GUIDE.md)**: from installation to everyday use, roaming, channel surveys, troubleshooting and removal.
 
-**[Start here · Install from scratch or add a new WR3000H](docs/INSTALL.md)** · Copy-and-paste commands for the Flint 2 and wired Cudy APs, including how to diagnose an inactive AP.
+![Mesh topology in LuCI, sample data](docs/img/topology.png)
 
-**[0.7.0 · Upgrade](docs/UPGRADE.md)** · Fast-roaming settings managed centrally, optional active steering, `mesh-diag`, channel surveys. An AP with a radio down no longer blocks the others. Shadow mode stays the default.
+## What it does
 
-**[Fast roaming and active steering](docs/STEERING.md)** · Set 802.11r/k/v on every AP from one profile. Optionally make the controller the only steering authority: each AP measures its clients and the controller sends voluntary 802.11v transitions.
-
-**[Channel surveys](docs/RADIO.md)** · `mesh-radio survey` on an AP, channel comparison in LuCI. **[Diagnostics and tools](docs/TOOLS.md)** · `mesh-diag`, walk-test reports, trace sanitizer, host build.
-
-**[Home mesh handout](docs/HANDOUT.md)** · Deployment status, AP layout, upgrade checklist, walk-test worksheet and recovery steps.
-
-| What | Where |
+| Area | What you get |
 | --- | --- |
-| Manage APs | One shared SSID, security and fast-roaming profile with preview, canary, per-AP watchdog rollback, revision history and offline catch-up. [SYNC](docs/SYNC.md) · [LuCI](docs/LUCI.md) |
-| Add APs | Discovery and one-time pairing in LuCI, restricted forced-command keys. [DISCOVERY](docs/DISCOVERY.md) |
-| Monitor | Live topology, negotiated link rates, learned wired paths, stations, airtime. [LIVE](docs/LIVE.md) |
-| Roam | Shadow policy, outcome history and replay ([ROAMING](docs/ROAMING.md)), one-client lab trial ([TRIAL](docs/TRIAL.md)), active steering ([STEERING](docs/STEERING.md)). |
+| Manage APs | One shared SSID, security and 802.11r/k/v profile for every AP. Preview, then roll out to a first AP before the rest. Each AP restores its old settings by itself if a change isn't confirmed within 90 s. Revision history, rollback, and catch-up for APs that were offline. |
+| Add APs | Discovery and one-time pairing from LuCI. Each AP gets two restricted keys and no shell access. |
+| Monitor | Live topology, negotiated link speeds, wired paths learned from the bridges, clients, airtime. Alerts for slow links, weak clients and APs that aren't serving. |
+| Roam | Shadow mode (default) records what the policy would do while usteer stays in charge. Opt-in active mode makes the controller the only steering authority: APs measure their clients with beacon reports, the controller sends voluntary 802.11v transitions and keeps 802.11k neighbour lists in step. |
+| Channels | `mesh-radio survey` measures a radio. LuCI ranks the channels for that AP and never changes them itself. |
+| Diagnose | `mesh-diag` shows radio, hostapd, sync, service and resource state, and is safe to share. |
 
-## Try it without hardware
+## Quick start
 
-Run from the checkout with Python 3.9 or later. No Python packages are needed.
-
-```sh
-python3 tools/observe.py --demo
-```
-
-This replays two rounds from four **synthetic** nodes. The first round has no prior survey, so busy time shows as `?`. The second shows 31%, 25%, 45% and 12% on the simulated 5 GHz radios. The incomplete 2.4 GHz data is deliberate. These are sample inputs, not measurements of the deployment.
-
-For a clickable offline preview of the LuCI view run `python3 tools/preview.py` and open `build/demo.html`. It uses the same synthetic fixture.
-
-## Observe OpenWrt over SSH
-
-Use trusted OpenSSH aliases or user@address values with working noninteractive key login and known host keys. The following aliases are examples. Start with one AP, then add others. This works from a workstation with Python and the OpenSSH client. On Windows use `py -3` in place of `python3`.
+From a Linux or macOS computer with OpenSSH, in the extracted release folder (`mesh-0.7.0.zip`):
 
 ```sh
-python3 tools/observe.py hall=root@hall
-python3 tools/observe.py flint=root@flint hall=root@hall floor1=root@floor1 attic=root@attic
+sh install-node.sh --controller 192.0.2.1   # the router: controller, agent, LuCI
+sh install-node.sh 192.0.2.2                # each AP: agent and sync receiver
 ```
 
-The helper streams the agent to `ucode -` through SSH. No SCP, package installation or address discovery is needed. It samples twice by default, waiting five seconds between rounds. Use `--count 5` for a longer run. A failed host sets a nonzero exit code while working hosts continue.
+`install-node.sh` checks every APK against SHA256SUMS, copies it with `scp -O` and installs it with its dependencies from the signed OpenWrt feeds. Then follow the [guide](docs/GUIDE.md): set up the first AP, publish the profile, and add the remaining APs from LuCI. Already on 0.6.0? See [UPGRADE.md](docs/UPGRADE.md).
 
-The router needs ucode and its fs module. The ubus module provides board and hostapd data. The optional nl80211 module provides survey counters. Missing facilities produce warnings. SSH access must allow those reads. Unknown readings stay unknown. Reported port names include eth interfaces, which can be internal CPU links. A speed alone cannot identify the upstream neighbor.
+The APKs are unsigned development builds, installed with `--allow-untrusted`. Use only packages you built yourself or checked against SHA256SUMS.
 
-Normal output omits SSIDs and MACs. **Raw snapshots contain SSIDs, MAC addresses and boot IDs.** Keep them private. Only use `--jsonl` when you need them. On a Linux workstation with ucode and its fs module, replay a capture as follows.
+## Documentation
 
-```sh
-umask 077
-mkdir -p captures
-python3 tools/observe.py --jsonl hall=root@hall > captures/hall.local.jsonl
-ucode packages/mesh-controller/files/mesh-controller < captures/hall.local.jsonl
-```
+| Guide | Covers |
+| --- | --- |
+| [GUIDE.md](docs/GUIDE.md) | Install and use, start to finish |
+| [UPGRADE.md](docs/UPGRADE.md) | Upgrading from 0.6.0, what changed, rolling back |
+| [INSTALL.md](docs/INSTALL.md) | Detailed install, adding the attic AP, bootstrapping a new house |
+| [STEERING.md](docs/STEERING.md) | Fast-roaming profile and active steering |
+| [RADIO.md](docs/RADIO.md) | Channel surveys and advice |
+| [TOOLS.md](docs/TOOLS.md) | `mesh-diag`, walk-test reports, trace sanitizer, host build |
+| [SYNC.md](docs/SYNC.md) · [LUCI.md](docs/LUCI.md) · [DISCOVERY.md](docs/DISCOVERY.md) | Profile sync, LuCI management, pairing |
+| [LIVE.md](docs/LIVE.md) · [ROAMING.md](docs/ROAMING.md) · [TRIAL.md](docs/TRIAL.md) | Monitoring, shadow policy, one-client trial |
+| [SNAPSHOT.md](docs/SNAPSHOT.md) | Agent stream format v1–v4 |
+| [HANDOUT.md](docs/HANDOUT.md) | Deployment status, AP layout, walk-test worksheet |
 
 ## Packages
 
-| Component | Current behavior |
-| --- | --- |
-| [mesh-roam](packages/mesh-controller/files/mesh-roam) | Candidate evaluation, outcome history and local replay. In active mode it queues voluntary transitions. Included in mesh-controller. |
-| [mesh-sync](packages/mesh-sync/files/main.uc) | Controller and AP receiver. Preview, publish, verify, reconcile and roll back a shared SSID, security and fast-roaming profile. Executes steering requests and keeps 802.11k neighbour lists in step. |
-| [mesh-agent](packages/mesh-agent/files/mesh-agent) | One v1 snapshot or a continuous stream. Reads system board, hostapd status and clients, nl80211 survey, Ethernet sysfs and bridge forwarding. In active mode it requests and collects beacon reports itself. |
-| [mesh-diag](packages/mesh-agent/files/mesh-diag), [mesh-radio](packages/mesh-agent/files/mesh-radio) | Read-only node diagnostics. Operator-run channel survey. Both in mesh-agent. |
-| [mesh-controller](packages/mesh-controller/files/mesh-controller) | Validates v1 and v2 input in replay or supervised live mode. Keeps recent telemetry in RAM. |
-| [luci-app-mesh](packages/luci-app-mesh/files/mesh.js) | Native LuCI topology and client views plus separate administration RPCs and profile controls. |
-| [observe.py](tools/observe.py) | Workstation convenience command for concurrent SSH samples and a human-readable summary. |
+| Package | Installed on | Contents |
+| --- | --- | --- |
+| mesh-agent | Every node | [mesh-agent](packages/mesh-agent/files/mesh-agent) telemetry stream (and beacon-report measurement in active mode), [mesh-diag](packages/mesh-agent/files/mesh-diag), [mesh-radio](packages/mesh-agent/files/mesh-radio) |
+| mesh-sync | Every node | [Profile controller and AP receiver](packages/mesh-sync/files/main.uc): preview, publish, verify, roll back, pairing, steering requests, neighbour lists |
+| mesh-controller | Router | [Stream validator and cache](packages/mesh-controller/files/mesh-controller), [roaming policy](packages/mesh-controller/files/mesh-roam) |
+| luci-app-mesh | Router | [Topology, clients, roaming and radio views](packages/luci-app-mesh/files/mesh.js), [management page](packages/luci-app-mesh/files/manage.js), rpcd backends |
 
-Build unsigned, architecture-independent test APKs on Linux, either with the official OpenWrt 25.12.6 SDK unpacked (`STAGING_DIR_HOST=/path/to/sdk/staging_dir/host`) or with the apk-tools built by [tools/build-host-tools.sh](docs/TOOLS.md#host-build-and-tests) (`APK=/path/to/apk`). `tools/bundle.sh` then assembles the release ZIP.
+Dependencies come from the standard OpenWrt feeds: ucode with the fs, ubus, uci, nl80211, uloop, socket and digest modules, plus dropbear, LuCI and rpcd-mod-ucode.
 
-```sh
-APK=$HOME/mesh-host/bin/apk ./tools/build-apk.sh
-./tools/bundle.sh
-```
+![Roaming in active mode, sample data](docs/img/roaming.png)
 
-Outputs go to `dist/`. The agent package declares ucode, fs, UCI, ubus and nl80211 dependencies. The live controller uses Dropbear and the dashboard requires LuCI and rpcd with ucode. These test builds have no signing key or production feed. The LuCI and controller packages carry small hooks that reload rpcd and monitoring. Package integrity checks do not establish publisher trust. Use the SSH path for early testing.
-
-## Development
+## Try it without hardware
 
 ```sh
-python3 -m unittest discover -s tests -v
-ucode packages/mesh-controller/files/mesh-controller < tests/fixtures/home.jsonl
+python3 tools/observe.py --demo                     # replay synthetic agent snapshots
+python3 tools/preview.py && open build/demo.html    # offline LuCI preview (xdg-open on Linux)
 ```
 
-Tests require Python 3.9+ and ucode with fs. `tools/build-host-tools.sh` builds a matching ucode, uci and apk-tools. Set `UCODE` to an alternate executable and `UCLIB` to a directory of native modules when testing a local build. The suite supplies mock ubus, nl80211, sysfs and SSH. It never contacts a real AP.
+The preview runs the production LuCI views against simulated data. To read a real AP over SSH without installing anything, run `python3 tools/observe.py hall=root@192.0.2.2`. Raw captures (`--jsonl`) contain SSIDs and MAC addresses. Pass them through `tools/sanitize.py` before sharing.
 
-See the [snapshot contract](docs/SNAPSHOT.md) for units, rejection rules and limits. Next steps on hardware: run `mesh-diag --cpu 60` against the resource budget, check mt76 survey counters with `mesh-radio`, and run paired usteer-versus-active walks before enabling active steering house-wide. Active steering needs an opt-in on every node. The isolated trial still requires local authorization on both APs.
+## Build and test
 
-Pairing tests use ucode-mod-socket, ucode-mod-digest, ssh-keygen, and broadcast confined to loopback. The sync integration suite requires ucode-mod-uci. It runs the production transaction code against temporary UCI files, with simulated SSH, hostapd and netifd. Check for skipped tests on host builds without libuci.
+On Linux (Debian or Ubuntu packages listed in [TOOLS.md](docs/TOOLS.md#host-build-and-tests)):
 
-Set `LUCI_THEME` to an extracted LuCI theme directory containing cascade.css and mobile.css when generating a styled offline preview. With Python Playwright and Chromium installed, run `python3 tools/check-ui.py` after generating the preview. Set `CHROMIUM` to select an alternate browser binary. The preview uses simulated RPC responses and does not contact a router.
+```sh
+PREFIX=$HOME/mesh-host tools/build-host-tools.sh    # libubox, uci, ucode at the 25.12.6 pin, apk-tools
+export PATH=$HOME/mesh-host/bin:$PATH LD_LIBRARY_PATH=$HOME/mesh-host/lib UCLIB=$HOME/mesh-host/lib/ucode
+python3 -m unittest discover -s tests                # 79 tests, mocks only, never contacts a router
+APK=$HOME/mesh-host/bin/apk tools/build-apk.sh       # noarch APKs into dist/
+tools/bundle.sh                                      # dist/mesh-0.7.0.zip
+APK_DIR=dist tools/install-node.sh --controller 192.0.2.1
+```
+
+`python3 tools/check-ui.py` drives the offline preview in Chromium with Playwright on desktop and phone widths. Set `LUCI_THEME` to a LuCI theme directory for a styled preview. The [workflow](.github/workflows/ci.yml) runs the same steps on every push.
+
+## Status
+
+The code is tested by the automated suite, offline in a browser, and on an emulated OpenWrt 25.12.6 router with simulated radios and real hostapd. On the real Flint and Cudys: monitoring and revision 1 of the profile are verified. Active steering, channel surveys and the resource budget still need measurements on the hardware. See the [plan's progress table](https://github.com/miercolesv/mesh-system/blob/main/docs/MASTER_IMPLEMENTATION_PLAN.md).

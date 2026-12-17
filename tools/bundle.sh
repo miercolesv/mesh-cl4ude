@@ -11,7 +11,7 @@ for name in mesh-agent mesh-controller mesh-sync luci-app-mesh; do
 done
 rm -rf "$out" "$out.zip"
 mkdir -p "$out"
-cp dist/*-"$release".apk docs/GUIDE.md docs/INSTALL.md docs/UPGRADE.md tools/roam_probe.py \
+cp dist/*-"$release".apk docs/GUIDE.md docs/INSTALL.md docs/UPGRADE.md tools/install-node.sh tools/roam_probe.py \
     tools/walk_report.py tools/sanitize.py "$out/"
 (cd "$out" && sha256sum -- * | sed 's#^\([0-9a-f]*\) \*#\1  #' > SHA256SUMS)
 (cd dist && python3 - "mesh-$version" <<'EOF'

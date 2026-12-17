@@ -8,20 +8,12 @@ This release implements the [M4 shadow policy](https://github.com/miercolesv/mes
 
 The controller accepts older snapshots for monitoring. Roaming needs the new agent on every participating AP, including the Flint. Use the existing verified monitoring and sync setup. The mesh-sync package has no functional changes in this release. For first-time installations follow [monitoring](LIVE.md) and [sync](SYNC.md).
 
-Use a trusted copy of the unsigned APKs. Compare SHA256SUMS against your own build. Start in the extracted ZIP folder in PowerShell, replacing the example addresses.
+Use a trusted copy of the unsigned APKs. Compare SHA256SUMS against your own build. Start in the extracted ZIP folder in a Linux or macOS terminal, replacing the example addresses.
 
-```powershell
-$Flint = "192.168.1.1"
-$M3000 = "192.168.1.2"
-$WR3000H = "192.168.1.3"
-scp -O mesh-agent-0.7.0-r1.apk mesh-controller-0.7.0-r1.apk luci-app-mesh-0.7.0-r1.apk "root@${Flint}:/tmp/"
-ssh "root@$Flint" "apk add --allow-untrusted /tmp/mesh-agent-0.7.0-r1.apk /tmp/mesh-controller-0.7.0-r1.apk /tmp/luci-app-mesh-0.7.0-r1.apk"
-foreach ($AP in @($M3000,$WR3000H)) {
-    scp -O mesh-agent-0.7.0-r1.apk "root@${AP}:/tmp/"
-    if ($LASTEXITCODE -ne 0) { break }
-    ssh "root@$AP" "apk add --allow-untrusted /tmp/mesh-agent-0.7.0-r1.apk"
-    if ($LASTEXITCODE -ne 0) { break }
-}
+```sh
+sh install-node.sh --controller 192.0.2.1   # Flint
+sh install-node.sh 192.0.2.2                # M3000
+sh install-node.sh 192.0.2.3                # WR3000H
 ```
 
 Check for install errors before restarting monitoring. On the Flint run

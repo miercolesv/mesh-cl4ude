@@ -10,22 +10,13 @@
 
 The Flint needs the new mesh-sync and luci-app-mesh. Each AP taking part in an active trial also needs the new mesh-sync. The 0.4.0 agent and controller remain compatible. For a fresh install use the [monitoring](LIVE.md) and [sync](SYNC.md) guides first.
 
-Use wired administration. Check that mesh-sync status is verified and no profile changes are in progress. These development APKs are unsigned. Check the trusted build and SHA256SUMS before local installation. From PowerShell in the extracted ZIP folder adjust the addresses.
+Use wired administration. Check that mesh-sync status is verified and no profile changes are in progress. These development APKs are unsigned. Check the trusted build and SHA256SUMS before local installation. From a Linux or macOS terminal in the extracted ZIP folder, adjust the addresses.
 
-```powershell
-$Flint = "192.168.1.1"
-$Hall = "192.168.1.2"
-$Floor1 = "192.168.1.3"
-scp -O mesh-sync-0.7.0-r1.apk luci-app-mesh-0.7.0-r1.apk "root@${Flint}:/tmp/"
-if ($LASTEXITCODE) { throw "Copy failed" }
-ssh "root@$Flint" "apk add --allow-untrusted /tmp/mesh-sync-0.7.0-r1.apk /tmp/luci-app-mesh-0.7.0-r1.apk && /etc/init.d/meshsync restart && /etc/init.d/rpcd restart"
-if ($LASTEXITCODE) { throw "Controller upgrade failed" }
-foreach ($AP in @($Hall,$Floor1)) {
-    scp -O mesh-sync-0.7.0-r1.apk "root@${AP}:/tmp/"
-    if ($LASTEXITCODE) { throw "Copy failed" }
-    ssh "root@$AP" "apk add --allow-untrusted /tmp/mesh-sync-0.7.0-r1.apk && /etc/init.d/meshsync restart"
-    if ($LASTEXITCODE) { throw "AP upgrade failed" }
-}
+```sh
+sh install-node.sh --controller --restart 192.0.2.1   # Flint
+sh install-node.sh --restart 192.0.2.2                # hall
+sh install-node.sh --restart 192.0.2.3                # floor1
+ssh root@192.0.2.1 '/etc/init.d/meshmon restart && /etc/init.d/rpcd restart && mesh-sync status'
 ```
 
 Sign back into LuCI and refresh. Check `mesh-sync status` on the Flint. Existing configurations, keys and selected targets carry over. No reinitialization, approval or Wi-Fi publish is needed.

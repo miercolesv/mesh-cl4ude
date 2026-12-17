@@ -12,30 +12,17 @@ One protected personal Wi-Fi profile can cover several existing AP interfaces on
 
 Keep your existing meshmon configuration. This upgrade works with existing 0.2.x monitoring agents. A fresh deployment needs [monitoring](LIVE.md) first. Leave the attic out until it is ready.
 
-Extract the development ZIP. Use trusted builds and verify SHA256SUMS. Replace the three addresses here in PowerShell.
-
-```powershell
-$Flint = "192.168.1.1"
-$Hall = "192.168.1.2"
-$Floor1 = "192.168.1.3"
-scp -O mesh-sync-0.7.0-r1.apk mesh-controller-0.7.0-r1.apk luci-app-mesh-0.7.0-r1.apk "root@${Flint}:/tmp/"
-scp -O mesh-sync-0.7.0-r1.apk "root@${Hall}:/tmp/"
-scp -O mesh-sync-0.7.0-r1.apk "root@${Floor1}:/tmp/"
-```
-
-On the Flint run
+Extract the development ZIP. Use trusted builds and verify SHA256SUMS. Replace the three addresses and run these in a Linux or macOS terminal in the extracted folder.
 
 ```sh
-apk add --allow-untrusted /tmp/mesh-sync-0.7.0-r1.apk /tmp/mesh-controller-0.7.0-r1.apk /tmp/luci-app-mesh-0.7.0-r1.apk &&
-/etc/init.d/meshmon restart &&
-/etc/init.d/rpcd restart
-mesh-sync list
+sh install-node.sh --controller 192.0.2.1   # Flint
+sh install-node.sh 192.0.2.2                # hall
+sh install-node.sh 192.0.2.3                # floor1
 ```
 
-On each Cudy run
+Then on the Flint run `/etc/init.d/meshmon restart && /etc/init.d/rpcd restart`, and on every node run
 
 ```sh
-apk add --allow-untrusted /tmp/mesh-sync-0.7.0-r1.apk
 mesh-sync list
 ```
 

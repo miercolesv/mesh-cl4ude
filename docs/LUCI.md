@@ -8,20 +8,11 @@ For the complete 0.4.0 roaming upgrade also follow [the roaming instructions](RO
 
 Use a wired administrative connection to the Flint 2. Wait for any pending rollout to finish and check `mesh-sync status`. Keep your current keys, node configuration and desired revision. The existing remote 0.3.0-r2 receivers and monitoring agents remain compatible. For a first installation follow [monitoring](LIVE.md) and [profile setup](SYNC.md).
 
-The APKs are unsigned development builds. Verify them against your trusted build or SHA256SUMS before allowing local installation. From PowerShell in the extracted directory, replace the example address.
-
-```powershell
-$Flint = "192.168.1.1"
-scp -O mesh-sync-0.7.0-r1.apk luci-app-mesh-0.7.0-r1.apk "root@${Flint}:/tmp/"
-ssh "root@$Flint"
-```
-
-On the Flint run
+The APKs are unsigned development builds. Verify them against your trusted build or SHA256SUMS before allowing local installation. From a Linux or macOS terminal in the extracted directory, replace the example address.
 
 ```sh
-apk add --allow-untrusted /tmp/mesh-sync-0.7.0-r1.apk /tmp/luci-app-mesh-0.7.0-r1.apk &&
-/etc/init.d/meshsync restart &&
-/etc/init.d/rpcd restart
+sh install-node.sh --controller --restart 192.0.2.1
+ssh root@192.0.2.1 /etc/init.d/rpcd restart
 ```
 
 Sign back into LuCI and refresh with Ctrl+F5. If the new menu does not appear, clear LuCI's generated menu cache with `rm -f /tmp/luci-indexcache*` and sign in again. Check `ubus call meshsync summary` for the current desired revision. Restarting the service resumes reconciliation of the existing profile. There is no need to reinitialize or republish it.
