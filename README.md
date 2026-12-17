@@ -2,6 +2,8 @@
 
 One controller for every OpenWrt access point in the house. The Flint 2 manages the dumb wired APs and coordinates roaming between them on vanilla OpenWrt 25.12.6. It is the working implementation of the [mesh-system plan](https://github.com/miercolesv/mesh-system/blob/main/docs/MASTER_IMPLEMENTATION_PLAN.md).
 
+**[Install and use guide](docs/GUIDE.md)** · One walkthrough from installation to everyday use, roaming, channel surveys, troubleshooting and removal.
+
 **[Start here · Install from scratch or add a new WR3000H](docs/INSTALL.md)** · Copy-and-paste commands for the Flint 2 and wired Cudy APs, including how to diagnose an inactive AP.
 
 **[0.7.0 · Upgrade](docs/UPGRADE.md)** · Fast-roaming settings managed centrally, optional active steering, `mesh-diag`, channel surveys. An AP with a radio down no longer blocks the others. Shadow mode stays the default.
