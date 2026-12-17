@@ -46,7 +46,7 @@ put() { vm "cat > '$2'" < "$1"; }
 cleanup() {
     [ "${KEEP:-0}" = 1 ] && { echo "KEEP=1: router on ssh -p $SSH_PORT root@127.0.0.1, state in $WORK"; return; }
     for p in qemu http; do
-        [ -s "$WORK/$p.pid" ] && kill "$(cat "$WORK/$p.pid")" 2>/dev/null || true
+        if [ -s "$WORK/$p.pid" ]; then kill "$(cat "$WORK/$p.pid")" 2>/dev/null || true; fi
     done
     rm -rf "$WORK"
 }
@@ -59,8 +59,9 @@ mkdir -p "$CACHE"
 if [ ! -s "$CACHE/$img" ]; then
     curl -fsSL --max-time 600 -o "$CACHE/$img.gz" "$base/$img.gz"
     want=$(curl -fsSL --max-time 60 "$base/sha256sums" | awk -v f="*$img.gz" '$2 == f { print $1 }')
-    [ -n "$want" ] && [ "$(sha256sum "$CACHE/$img.gz" | cut -d' ' -f1)" = "$want" ] ||
-        { rm -f "$CACHE/$img.gz"; fail "checksum of $img.gz does not match"; }
+    if [ -z "$want" ] || [ "$(sha256sum "$CACHE/$img.gz" | cut -d' ' -f1)" != "$want" ]; then
+        rm -f "$CACHE/$img.gz"; fail "checksum of $img.gz does not match"
+    fi
     gunzip -c "$CACHE/$img.gz" > "$CACHE/$img" 2>/dev/null || [ -s "$CACHE/$img" ]   # trailing signature
     rm -f "$CACHE/$img.gz"
 fi
