@@ -41,7 +41,11 @@ files=''
 remote=''
 for name in $names; do
     file="$name-$version.apk"
-    [ -f "$dir/$file" ] || { echo "missing $dir/$file" >&2; exit 1; }
+    [ -f "$dir/$file" ] || {
+        echo "missing $dir/$file" >&2
+        echo "run this from the unzipped mesh-$(echo "$version" | cut -d- -f1) bundle, set APK_DIR, or build the packages with tools/build-apk.sh" >&2
+        exit 1
+    }
     if [ -f "$dir/SHA256SUMS" ]; then
         hash=$(cd "$dir" && $sum "$file" | cut -d' ' -f1)
         grep -qx "$hash  $file" "$dir/SHA256SUMS" || { echo "checksum mismatch: $file" >&2; exit 1; }
