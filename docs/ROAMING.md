@@ -1,6 +1,6 @@
 # Roaming in 0.4.0
 
-**Upgrading an existing mesh to 0.6.0?** Use the [controller-first instructions](DISCOVERY.md#upgrade-existing-nodes) for the new dependencies and startup order.
+**Upgrading an existing mesh to 0.7.0?** Use the [upgrade guide](UPGRADE.md). It lists the new dependency and the controller-first order.
 
 This release implements the [M4 shadow policy](https://github.com/miercolesv/mesh-system/blob/main/docs/MASTER_IMPLEMENTATION_PLAN.md). Keep usteer running. The Flint compares client measurements, records decisions and watches subsequent associations. The roaming worker has no radio control path. It never requests a scan, sends a transition, disconnects a station or changes Wi-Fi configuration. Existing sync operations remain independent.
 
@@ -14,12 +14,12 @@ Use a trusted copy of the unsigned APKs. Compare SHA256SUMS against your own bui
 $Flint = "192.168.1.1"
 $M3000 = "192.168.1.2"
 $WR3000H = "192.168.1.3"
-scp -O mesh-agent-0.6.0-r1.apk mesh-controller-0.6.0-r1.apk luci-app-mesh-0.6.0-r1.apk "root@${Flint}:/tmp/"
-ssh "root@$Flint" "apk add --allow-untrusted /tmp/mesh-agent-0.6.0-r1.apk /tmp/mesh-controller-0.6.0-r1.apk /tmp/luci-app-mesh-0.6.0-r1.apk"
+scp -O mesh-agent-0.7.0-r1.apk mesh-controller-0.7.0-r1.apk luci-app-mesh-0.7.0-r1.apk "root@${Flint}:/tmp/"
+ssh "root@$Flint" "apk add --allow-untrusted /tmp/mesh-agent-0.7.0-r1.apk /tmp/mesh-controller-0.7.0-r1.apk /tmp/luci-app-mesh-0.7.0-r1.apk"
 foreach ($AP in @($M3000,$WR3000H)) {
-    scp -O mesh-agent-0.6.0-r1.apk "root@${AP}:/tmp/"
+    scp -O mesh-agent-0.7.0-r1.apk "root@${AP}:/tmp/"
     if ($LASTEXITCODE -ne 0) { break }
-    ssh "root@$AP" "apk add --allow-untrusted /tmp/mesh-agent-0.6.0-r1.apk"
+    ssh "root@$AP" "apk add --allow-untrusted /tmp/mesh-agent-0.7.0-r1.apk"
     if ($LASTEXITCODE -ne 0) { break }
 }
 ```

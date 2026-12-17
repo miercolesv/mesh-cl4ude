@@ -1,0 +1,66 @@
+name: ci
+
+# Unit and integration tests against ucode at the OpenWrt 25.12.6 pin, the
+# offline LuCI check in Chromium, and unsigned noarch APKs as an artifact.
+# Nothing is published and no router is contacted.
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+env:
+  PREFIX: /opt/mesh-host
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Host packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q build-essential cmake meson ninja-build pkg-config \
+            libjson-c-dev libssl-dev zlib1g-dev libzstd-dev libmd-dev fakeroot openssh-client shellcheck
+
+      - name: Cache host tools
+        id: tools
+        uses: actions/cache@v4
+        with:
+          path: /opt/mesh-host
+          key: mesh-host-${{ hashFiles('tools/build-host-tools.sh') }}
+
+      - name: Build libubox, uci, ucode and apk-tools
+        if: steps.tools.outputs.cache-hit != 'true'
+        run: |
+          sudo mkdir -p "$PREFIX" && sudo chown "$USER" "$PREFIX"
+          tools/build-host-tools.sh
+
+      - name: Lint shell
+        run: shellcheck -s sh tools/*.sh packages/mesh-sync/files/mesh-sync
+
+      - name: Tests
+        run: |
+          export PATH="$PREFIX/bin:$PATH" LD_LIBRARY_PATH="$PREFIX/lib" UCLIB="$PREFIX/lib/ucode"
+          python3 -m unittest discover -s tests -v
+
+      - name: LuCI preview in Chromium
+        run: |
+          pip install -q playwright
+          python3 -m playwright install --with-deps chromium
+          python3 tools/preview.py
+          python3 tools/check-ui.py
+
+      - name: Packages
+        run: |
+          APK="$PREFIX/bin/apk" tools/build-apk.sh
+          tools/bundle.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mesh-packages
+          path: |
+            dist/*.apk
+            dist/SHA256SUMS
+            dist/mesh-*.zip

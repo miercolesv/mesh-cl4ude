@@ -1,6 +1,16 @@
 'use strict';
 const fs = require('fs');
 
+// Section names and fixed reason tokens written by mesh-sync.
+function reasons(list) {
+    let out = [];
+    for (let m in (type(list) == 'array' ? slice(list, 0, 16) : []))
+        if (type(m?.section) == 'string' && match(m.section, /^[a-zA-Z0-9_]{1,64}$/) &&
+            type(m.why) == 'string' && match(m.why, /^[a-z0-9-]{1,32}$/))
+            push(out, { section:m.section, why:m.why });
+    return length(out) ? out : null;
+}
+
 function uplink(n, cfg) {
     if (!n.parent) return;
     let selected = null, active = [];
@@ -98,7 +108,8 @@ function status() {
                 let info = json(fs.readfile('/var/run/mesh-sync/' + id + '.json'));
                 if (type(info.revision) == 'int' && type(info.at) == 'int' &&
                     type(info.state) == 'string' && match(info.state, /^[a-z-]+$/))
-                    n.sync = { revision:info.revision, state:info.state, age:now - info.at };
+                    n.sync = { revision:info.revision, state:info.state, age:now - info.at,
+                        missing:reasons(info.missing) };
             } catch (e) {}
         }
         try {
@@ -112,7 +123,7 @@ function status() {
                 return;
             }
             n.state = length(s.warnings) ? 'partial' : 'online';
-            for (let k in ['clients','links','history','radios','warnings','weak']) n[k] = s[k];
+            for (let k in ['clients','links','history','radios','warnings','weak','rf']) n[k] = s[k];
             if (n.age < 15 && s.bridge) bridges[id] = s.bridge;
             uplink(n, cfg);
         } catch (e) {}
@@ -126,6 +137,16 @@ function roaming() {
         let s = json(fs.readfile('/var/run/meshmon/roam'));
         let age = clock(true)[0] - s.seen;
         if (age >= 0 && age < 8) {
+            // Transition requests sent in active mode for the current revision.
+            s.steers = [];
+            try {
+                let log = json(fs.readfile('/var/run/mesh-sync/steer-log'));
+                for (let x in (type(log?.items) == 'array' ? log.items : []))
+                    if (x?.revision === s.revision && type(x.at) == 'int' && type(x.state) == 'string' &&
+                        match(x.state, /^[a-z-]{1,48}$/))
+                        push(s.steers, { mac:x.mac, from:x.from, to:x.to, state:x.state,
+                            age:clock(true)[0] - x.at });
+            } catch (e) {}
             let raw = fs.readfile('/var/run/mesh-sync/trial-result');
             if (raw) {
                 let t = json(raw);

@@ -1,24 +1,56 @@
 #!/bin/sh
-# Host-only build for the mesh packages using the OpenWrt SDK.
+# Host-only build of the architecture-independent mesh packages.
+#
+# Either point STAGING_DIR_HOST at an unpacked OpenWrt 25.12.6 SDK's
+# staging_dir/host (uses its fakeroot and apk), or set APK to an apk-tools v3
+# binary such as the one from tools/build-host-tools.sh and have fakeroot on PATH.
 set -eu
 cd "$(dirname "$0")/.."
-: "${STAGING_DIR_HOST:?Set STAGING_DIR_HOST to the SDK staging_dir/host absolute path}"
-export STAGING_DIR_HOST
-bin="$STAGING_DIR_HOST/bin"
-version=0.6.0-r1
+version=0.7.0-r1
+if [ -n "${STAGING_DIR_HOST:-}" ]; then
+    export STAGING_DIR_HOST
+    APK="$STAGING_DIR_HOST/bin/apk"
+    FAKEROOT="$STAGING_DIR_HOST/bin/fakeroot"
+else
+    : "${APK:?Set STAGING_DIR_HOST to the SDK staging_dir/host, or APK to an apk-tools v3 binary}"
+    FAKEROOT=${FAKEROOT:-fakeroot}
+fi
 mkdir -p dist
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
+
+# Hooks never touch wireless, network or sync state. mesh-sync has none:
+# restarting its watchdog during a confirmation window would roll back.
+cat > "$tmp/luci.sh" <<'EOF'
+#!/bin/sh
+[ -n "${IPKG_INSTROOT:-}" ] && exit 0
+rm -f /tmp/luci-indexcache* 2>/dev/null
+rm -rf /tmp/luci-modulecache 2>/dev/null
+[ -x /etc/init.d/rpcd ] && /etc/init.d/rpcd reload
+exit 0
+EOF
+cat > "$tmp/controller.sh" <<'EOF'
+#!/bin/sh
+# Monitoring is read-only, so reconnecting the streams is safe at any time.
+[ -n "${IPKG_INSTROOT:-}" ] && exit 0
+/etc/init.d/meshmon enabled 2>/dev/null && /etc/init.d/meshmon restart
+exit 0
+EOF
+
 for name in mesh-agent mesh-controller luci-app-mesh mesh-sync; do
     root="$tmp/$name"
     deps='ucode ucode-mod-fs'
+    scripts=''
     src="packages/$name/files"
     case "$name" in
       mesh-agent)
-        deps="$deps ucode-mod-ubus ucode-mod-nl80211 ucode-mod-uci"
-        install -Dm755 "$src/$name" "$root/usr/bin/$name" ;;
+        deps="$deps ucode-mod-ubus ucode-mod-nl80211 ucode-mod-uci ucode-mod-uloop"
+        install -Dm755 "$src/$name" "$root/usr/bin/$name"
+        install -Dm755 "$src/mesh-diag" "$root/usr/sbin/mesh-diag"
+        install -Dm755 "$src/mesh-radio" "$root/usr/sbin/mesh-radio" ;;
       mesh-controller)
         deps="$deps dropbear ucode-mod-uci"
+        scripts="--script post-upgrade:$tmp/controller.sh"
         install -Dm755 "$src/mesh-roam" "$root/usr/bin/mesh-roam"
         install -Dm755 "$src/$name" "$root/usr/bin/$name"
         install -Dm755 "$src/meshmon" "$root/etc/init.d/meshmon" ;;
@@ -30,6 +62,7 @@ for name in mesh-agent mesh-controller luci-app-mesh mesh-sync; do
         install -Dm600 "$src/main.uc" "$root/usr/share/mesh-sync/main.uc" ;;
       luci-app-mesh)
         deps="$deps mesh-controller luci-base rpcd-mod-ucode ucode-mod-uci"
+        scripts="--script post-install:$tmp/luci.sh --script post-upgrade:$tmp/luci.sh"
         install -Dm644 "$src/meshsync" "$root/usr/share/rpcd/ucode/meshsync"
         install -Dm644 "$src/manage.js" "$root/www/luci-static/resources/view/network/mesh.js"
         install -Dm644 "$src/meshmon" "$root/usr/share/rpcd/ucode/meshmon"
@@ -38,13 +71,15 @@ for name in mesh-agent mesh-controller luci-app-mesh mesh-sync; do
         install -Dm644 "$src/mesh.js" "$root/www/luci-static/resources/view/status/mesh.js" ;;
     esac
     # fakeroot records package ownership without modifying the source tree.
-    "$bin/fakeroot" sh -ec '
-        "$2/apk" mkpkg --info "name:$3" --info "version:$4" \
-          --info "arch:noarch" --info "description:OpenWrt mesh system ($3)" \
-          --info "depends:$5" --files "$1" --output "$6"
-    ' sh "$root" "$bin" "$name" "$version" "$deps" "$tmp/$name.apk"
+    # shellcheck disable=SC2016,SC2086 # inner script expands its own args; scripts holds whole words
+    "$FAKEROOT" sh -ec '
+        apk=$1 root=$2 name=$3 version=$4 deps=$5 out=$6; shift 6
+        "$apk" mkpkg --info "name:$name" --info "version:$version" \
+          --info "arch:noarch" --info "description:OpenWrt mesh system ($name)" \
+          --info "depends:$deps" "$@" --files "$root" --output "$out"
+    ' sh "$APK" "$root" "$name" "$version" "$deps" "$tmp/$name.apk" $scripts
     out="dist/$name-$version.apk"
-    "$bin/apk" verify --allow-untrusted "$tmp/$name.apk"
+    "$APK" verify --allow-untrusted "$tmp/$name.apk" >/dev/null
     mv "$tmp/$name.apk" "$out"
-    sha256sum "$out"
 done
+(cd dist && sha256sum ./*-"$version".apk | sed 's# \./# #' > SHA256SUMS && cat SHA256SUMS)

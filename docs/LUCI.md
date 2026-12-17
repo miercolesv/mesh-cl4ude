@@ -1,6 +1,6 @@
 # Mesh Wi-Fi management
 
-**Upgrading an existing mesh to 0.6.0?** Use the [controller-first instructions](DISCOVERY.md#upgrade-existing-nodes) for the new dependencies and startup order.
+**Upgrading an existing mesh to 0.7.0?** Use the [upgrade guide](UPGRADE.md). It lists the new dependency and the controller-first order.
 
 ## Enable the management page on an initialized 0.3.0 controller
 
@@ -12,14 +12,14 @@ The APKs are unsigned development builds. Verify them against your trusted build
 
 ```powershell
 $Flint = "192.168.1.1"
-scp -O mesh-sync-0.6.0-r1.apk luci-app-mesh-0.6.0-r1.apk "root@${Flint}:/tmp/"
+scp -O mesh-sync-0.7.0-r1.apk luci-app-mesh-0.7.0-r1.apk "root@${Flint}:/tmp/"
 ssh "root@$Flint"
 ```
 
 On the Flint run
 
 ```sh
-apk add --allow-untrusted /tmp/mesh-sync-0.6.0-r1.apk /tmp/luci-app-mesh-0.6.0-r1.apk &&
+apk add --allow-untrusted /tmp/mesh-sync-0.7.0-r1.apk /tmp/luci-app-mesh-0.7.0-r1.apk &&
 /etc/init.d/meshsync restart &&
 /etc/init.d/rpcd restart
 ```
@@ -36,7 +36,7 @@ Both pages use the installed LuCI theme's controls, tables, tabs and dialogs. No
 
 Open **Network → Mesh Wi-Fi** over a trusted HTTPS connection. Use a wired management path while changing Wi-Fi. Only the locally selected sections on each AP are managed. Hidden recovery networks remain independent when excluded from that list. A wireless reload can briefly interrupt other interfaces on the same radio.
 
-1. Edit the SSID or encryption. Leave both password fields blank to retain the current published passphrase. Enter a replacement twice to rotate it. The controller never sends the saved password to the browser.
+1. Edit the SSID or encryption. Leave both password fields blank to retain the current published passphrase. Enter a replacement twice to rotate it. The controller never sends the saved password to the browser. Choose **Fast roaming** to switch 802.11r/k/v on or off for every managed AP, or leave it to each AP. See [STEERING.md](STEERING.md).
 2. Select **Preview**. Check the first AP, the interface names, the list of changes and offline peers. Canceling leaves the active configuration alone. Re-enter a new password if you preview again.
 3. Select **Apply** in the dialog within five minutes. The controller rechecks the proposal, then tries the first AP before the others. If the revision, target set or check results change, run Preview again. An offline non-canary can catch up later.
 4. Check **Synchronization** and test real client association, DHCP and connectivity. Verification checks the management path and hostapd. A functional but unwanted password still passes these checks.

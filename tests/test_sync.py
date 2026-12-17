@@ -132,6 +132,115 @@ exec "$d/exec" receive
         off.unlink()
         self.call('reconcile')
 
+    def already_current(self, node, mock_change):
+        """Give a node the published values and a radio that is not serving."""
+        d = self.base / node
+        d.joinpath('wireless').write_text(WIRELESS.replace("'Baseline'", "'Next'", 1)
+                                          .replace("'baseline-key'", "'next-pass-1'", 1))
+        mock = d / 'ubus.uc'
+        mock.write_text(mock.read_text().replace(*mock_change))
+        self.draft.write_text(json.dumps(dict(ssid='Next', encryption='psk2', key='next-pass-1')))
+
+    def test_inactive_peer_does_not_block(self):
+        # The field case: an AP whose settings already match has one radio down.
+        self.already_current('floor1', ('up:true', 'up:false'))
+        self.call('preview')
+        out = self.call('publish', ok=False)
+        self.assertIn('floor1 inactive main:radio-down', out)
+        self.assertIn('flint verified', out)
+        self.assertIn('next-pass-1', (self.base / 'flint/wireless').read_text())
+        self.assertFalse((self.base / 'floor1/reloads').exists())
+        saved = json.loads((self.base / 'flint/run/floor1.json').read_text())
+        self.assertEqual(saved['missing'], [dict(section='main', why='radio-down')])
+        status = self.call('status')
+        self.assertIn('flint verified', status)
+        self.assertIn('floor1 inactive main:radio-down', status)
+        summary = self.rpc('summary')
+        floor1 = next(n for n in summary['nodes'] if n['id'] == 'floor1')
+        self.assertEqual(floor1['missing'], ['main: radio-down'])
+
+    def test_inactive_canary_still_blocks(self):
+        self.already_current('hall', ("status:'ENABLED'", "status:'DFS'"))
+        self.call('preview')
+        out = self.call('publish', ok=False)
+        self.assertIn('hall inactive main:hostapd-dfs', out)
+        self.assertIn('floor1 queued', out)
+        self.assertIn('flint queued', out)
+        self.assertEqual((self.base / 'flint/wireless').read_text(), WIRELESS)
+
+    def section(self, node, name='main'):
+        """Options of one wifi-iface section as a dict."""
+        text = (self.base / node / 'wireless').read_text()
+        body = text.split(f"config wifi-iface '{name}'")[1].split('config ')[0]
+        return dict(line.split(None, 2)[1:] for line in body.strip().splitlines())
+
+    def test_roaming_profile(self):
+        self.assertIn('draft-saved', self.call('roaming', 'on'))
+        draft = json.loads(self.draft.read_text())
+        self.assertEqual(draft['ieee80211r'], '1')
+        self.assertRegex(draft['mobility_domain'], '^[0-9a-f]{4}$')
+        self.call('preview')
+        self.call('publish')
+        for node in ('flint', 'hall', 'floor1'):
+            main = self.section(node)
+            for k, v in dict(ieee80211r="'1'", ieee80211k="'1'", bss_transition="'1'",
+                             ft_over_ds="'0'", ft_psk_generate_local="'1'").items():
+                self.assertEqual(main[k], v, node)
+            self.assertEqual(main['mobility_domain'], f"'{draft['mobility_domain']}'")
+            self.assertNotIn('ieee80211r', self.section(node, 'guest'))
+            self.assertIn('ieee80211r', self.call('list', node=node))
+        # Rollback restores credentials and keeps roaming on everywhere.
+        self.call('rollback')
+        self.assertIn('baseline-key', (self.base / 'hall/wireless').read_text())
+        self.assertEqual(self.section('hall')['ieee80211r'], "'1'")
+        # Turning roaming off writes explicit values; set edits single keys.
+        self.call('roaming', 'off')
+        self.call('preview')
+        self.call('publish')
+        self.assertEqual(self.section('floor1')['ieee80211r'], "'0'")
+        self.assertIn('mobility-domain-required', self.call('roaming', 'set', 'ieee80211r=1', ok=False))
+        self.assertIn('invalid-roaming', self.call('roaming', 'set', 'channel=1', ok=False))
+        self.call('roaming', 'set', 'ieee80211r=1', 'mobility_domain=BEEF')
+        self.assertEqual(json.loads(self.draft.read_text())['mobility_domain'], 'beef')
+
+    def test_roaming_needs_new_receivers(self):
+        # A 0.6 receiver only accepts v1. Roaming keys travel as v2 and must
+        # fail visibly there rather than verify a profile it cannot apply.
+        script = self.base / 'floor1/test.uc'
+        script.write_text(script.read_text().replace('(q?.v === 1 || q?.v === 2)', 'q?.v === 1'))
+        self.call('roaming', 'on')
+        self.call('preview', ok=False)
+        self.call('roaming', 'unmanaged')
+        self.call('preview')
+        out = self.call('publish')
+        self.assertIn('floor1 verified', out)
+        self.assertNotIn('ieee80211r', (self.base / 'floor1/wireless').read_text())
+
+    def test_roaming_rollback_on_timeout_deletes_options(self):
+        profile = dict(self.new, ieee80211r='1', mobility_domain='abcd', ieee80211k='1')
+        self.assertEqual(self.request(v=2, profile=profile)['state'], 'applied')
+        self.assertIn('mobility_domain', (self.base / 'hall/wireless').read_text())
+        path = self.base / 'hall/data/agent.json'
+        data = json.loads(path.read_text())
+        data['pending']['until'] = 0
+        path.write_text(json.dumps(data))
+        self.call('guard', node='hall')
+        self.assertEqual((self.base / 'hall/wireless').read_text(), WIRELESS)
+
+    def test_ui_roaming(self):
+        preview = self.web('preview', 0, ssid='Baseline', encryption='psk2', key='',
+                           roaming='on', mobility_domain='a1b2')
+        self.assertEqual(preview['state'], 'review')
+        self.assertTrue(preview['roaming_changed'])
+        self.assertFalse(preview['key_changed'])
+        self.assertEqual(self.web('publish', 0, token=preview['token'])['state'], 'verified')
+        summary = self.rpc('summary')
+        self.assertEqual(summary['roaming']['mobility_domain'], 'a1b2')
+        self.assertEqual(summary['history'][-1]['roaming'], '1')
+        self.assertEqual(self.section('flint')['mobility_domain'], "'a1b2'")
+        self.assertEqual(self.web('preview', 1, ssid='Baseline', encryption='psk2', key='',
+                                  roaming='sideways')['state'], 'invalid-roaming')
+
     def request(self, **kw):
         q = dict(v=1, op='apply', profile=self.new, epoch='a'*36, revision=1, node='hall')
         q.update(kw)
@@ -349,7 +458,12 @@ return {connect:()=>({
             return {freq:5180,clients};
         }
         if (method=='rrm_nr_get_own')
-            return {value:[bssid,"Home's 5G",'0200000000bb00000000732409']};
+            return {value:[bssid,"Home's 5G",fs.stat('DIR/badnr') ? '0200000000bb00000000732409' :
+                replace(bssid,/:/g,'')+'00000000732409']};
+        if (method=='rrm_nr_set') {
+            fs.writefile('DIR/nr', sprintf('%J',args));
+            return null;
+        }
         if (method=='bss_transition_request') {
             fs.writefile('SENT',sprintf('%J',args));
             return null;
@@ -407,15 +521,87 @@ return {connect:()=>({
         self.assertIn(self.ids[1], self.call('trial-radios', node='hall'))
         for node in self.pair[:2]:
             self.call('trial-arm', *self.ids, node=node)
+        (self.base / 'floor1/badnr').touch()
         target = self.base / 'floor1/ubus.uc'
         original = target.read_text()
         target.write_text(original.replace('0200000000bb', '0200000000cc'))
         self.assertIn('bad-neighbor-report', self.call('trial-run', *self.pair, ok=False))
         self.assertFalse(self.sent.exists())
         target.write_text(original)
+        (self.base / 'floor1/badnr').unlink()
         self.call('trial-run', *self.pair)
         self.sent.unlink()
         for node in self.pair[:2]:
             self.call('trial-arm', *self.ids, node=node)
         self.assertIn('trial-cooldown', self.call('trial-run', *self.pair, ok=False))
         self.assertFalse(self.sent.exists())
+
+
+class Steering(Sync):
+    """Active mode: queued transitions and 802.11k neighbour lists."""
+
+    def setUp(self):
+        super().setUp()
+        self.trial_setup()
+        for node in ('flint', 'hall', 'floor1'):
+            with (self.base / node / 'meshsync').open('a') as f:
+                f.write(" option steering 'active'\n")
+
+    def queue(self, at=None, **kw):
+        import time
+        q = {'at': int(time.monotonic()) if at is None else at, 'revision': 1, 'mac': self.ids[0],
+             'src': self.ids[1], 'dst': self.ids[2], 'from': 'hall', 'to': 'floor1'}
+        q.update(kw)
+        (self.base / 'flint/run/steer').write_text(json.dumps(q))
+
+    def test_one_voluntary_transition(self):
+        self.queue()
+        self.assertIn('submitted', self.call('steer'))
+        msg = json.loads(self.sent.read_text())
+        self.assertEqual((msg['addr'], msg['disassociation_imminent'], msg['disassociation_timer']),
+                         (self.ids[0], False, 0))
+        self.assertEqual(msg['neighbors'], ['0200000000bb00000000732409'])
+        self.assertFalse((self.base / 'flint/run/steer').exists())
+        log = json.loads((self.base / 'flint/run/steer-log').read_text())['items']
+        self.assertEqual((log[-1]['state'], log[-1]['from'], log[-1]['to']), ('submitted', 'hall', 'floor1'))
+        # The source AP enforces its own per-station cooldown.
+        self.sent.unlink()
+        self.queue()
+        self.assertIn('source-station-cooldown', self.call('steer'))
+        self.assertFalse(self.sent.exists())
+
+    def test_refusals(self):
+        self.queue(at=0)
+        self.assertIn('stale-request', self.call('steer', ok=False))
+        self.call('steer')  # empty queue is idle
+        path = self.base / 'floor1/meshsync'
+        path.write_text(path.read_text().replace(" option steering 'active'\n", ''))
+        self.queue()
+        self.assertIn('target-steering-not-enabled', self.call('steer'))
+        path.write_text(path.read_text() + " option steering 'active'\n")
+        (self.base / 'hall/compete').touch()
+        self.queue()
+        self.assertIn('source-competing-steering', self.call('steer'))
+        self.queue(revision=7)
+        self.assertIn('stale-request', self.call('steer', ok=False))
+        self.assertFalse(self.sent.exists())
+
+    def test_neighbor_lists(self):
+        self.call('reconcile')
+        hall = json.loads((self.base / 'hall/nr').read_text())['list']
+        floor1 = json.loads((self.base / 'floor1/nr').read_text())['list']
+        self.assertEqual([x[0] for x in hall], [self.ids[2]])
+        self.assertEqual([x[0] for x in floor1], [self.ids[1]])
+        self.assertEqual(hall[0][2], '0200000000bb00000000732409')
+        hint = json.loads((self.base / 'hall/run/neighbors.json').read_text())
+        self.assertEqual(hint['classes'], [115])
+        # Unchanged lists are not resent within two minutes.
+        (self.base / 'hall/nr').unlink()
+        self.call('reconcile')
+        self.assertFalse((self.base / 'hall/nr').exists())
+
+
+# Steering reuses the Sync fixtures but not its tests.
+for _name in dir(Sync):
+    if _name.startswith('test_') and _name not in Steering.__dict__:
+        setattr(Steering, _name, None)

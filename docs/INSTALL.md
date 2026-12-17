@@ -1,4 +1,4 @@
-# Install mesh-code 0.6.0 on OpenWrt 25.12.6
+# Install mesh-code 0.7.0 on OpenWrt 25.12.6
 
 Choose the path that matches the Flint. A brand new attic AP can join an existing controller without resetting the house.
 
@@ -23,37 +23,32 @@ ubus call meshmon roaming | jsonfilter -e '@.sources' -e '@.excluded'
 
 If you see a desired revision such as 1, keep it. **Skip section 6.** Leave the existing IDs, keys, targets, canary and controller state alone. Do not initialize, publish or roll back just to add an AP. Wait for any active deployment to finish before restarting services.
 
-### If floor1 is verified, hall is inactive and flint is queued
+### If an AP reports inactive
 
-The M3000 may be online over Ethernet while a selected Wi-Fi interface fails verification. An inactive receiver stops that pass and the Flint is queued behind it. The roaming evaluator requires a verified path up to the controller, so a queued Flint can exclude every AP. A snapshot showing only 2462 MHz on hall is a reason to check 5 GHz. It does not establish why that band is missing.
+An AP whose settings already match the profile but which is not serving one of its targets reports `inactive` with the reason, for example `hall inactive wifinet3:radio-down`. From 0.7.0 that no longer queues the APs after it, so the Flint verifies and roaming keeps evaluating the healthy APs. With 0.6.0 on the Flint, an inactive hall still queues the Flint and excludes every AP from roaming. Upgrade the Flint first.
 
-**M3000 SSH** — read-only checks that omit wireless passwords.
+**AP SSH, 0.7.0 or later.** This makes no changes and omits SSIDs, passwords and MAC addresses, so the output is safe to share.
 
 ```sh
-mesh-sync list
-uci -q get meshsync.local.target
-iw dev
-ubus list 'hostapd.*'
-ucode -e '
-let bus = require("ubus").connect();
-let radios = bus.call("network.wireless","status",{});
-for (let name, r in radios) {
-    print(sprintf("%s up=%J pending=%J disabled=%J\n",name,r.up,r.pending,r.disabled));
-    for (let net in (r.interfaces || [])) {
-        let b = null;
-        try { b = bus.call("hostapd." + net.ifname,"get_status",{}); } catch (e) {}
-        print(sprintf("  %s %s status=%J ssid=%J MHz=%J\n",net.section,net.ifname,b?.status,b?.ssid,b?.freq));
-    }
-}'
+mesh-diag
 ```
 
-In LuCI → Network → Wireless, check both intended main AP interfaces, their radio state and the SSID. For the original M3000 these were wifinet2 and wifinet3. Both should report ENABLED on the intended SSID. Check for a pending channel availability check, a disabled radio or a changed interface name. If the radio is starting, let it finish. Keep hidden recovery interfaces outside the target list. Avoid removing a target merely to clear the error.
+The **Sync** block lists each target as `serving` or `PROBLEM` with the reason. **Check** explains it:
 
-After recovery allow a reconciliation pass, normally about 30 seconds, then run `mesh-sync status` on the Flint. Package installation on the new AP can proceed independently. **Wait for the three original nodes to verify before enrolling the fourth or evaluating roaming.** If the issue persists, collect the filtered output above and the Flint status.
+| Reason | Meaning |
+| --- | --- |
+| radio-down | The radio is not up. It may be switched off with `wifi down`, failed to start, or missing a driver. Run `logread -e netifd -e hostapd`. |
+| radio-disabled | The radio is disabled in Network → Wireless. |
+| radio-pending | netifd is still configuring it. Wait and repeat. |
+| hostapd-dfs | A DFS channel availability check is running. This can take 60 seconds or more. |
+| ssid-mismatch | hostapd serves a different SSID from the verified profile. |
+| not-configured | The section is disabled, missing or not attached to a radio. |
+
+In LuCI → Network → Wireless, check both intended main AP interfaces, their radio state and the SSID. On the original M3000 these were wifinet2 and wifinet3. Keep hidden recovery interfaces outside the target list. Don't remove a target just to clear the error. After recovery, allow one reconciliation pass of about 30 seconds, then run `mesh-sync status` on the Flint. Package installation on the new AP can go ahead at the same time.
 
 ## 2. Install packages
 
-Use the extracted **mesh-0.6.0.zip** package bundle. It contains four unsigned development APKs, INSTALL.md and SHA256SUMS. GitHub's source ZIP contains source files. To build the APKs yourself, follow [the SDK build steps](../README.md#packages) and use the files in dist/. Only use `--allow-untrusted` with local files from a trusted source. The bundled hashes check integrity. Install dependencies from the normal signed OpenWrt feeds.
+Use the extracted **mesh-0.7.0.zip** package bundle. It contains four unsigned development APKs, INSTALL.md, UPGRADE.md, the workstation helpers and SHA256SUMS. GitHub's source ZIP contains source files. To build the APKs yourself, follow [the SDK build steps](../README.md#packages) and use the files in dist/. Only use `--allow-untrusted` with local files from a trusted source. The bundled hashes check integrity. Install dependencies from the normal signed OpenWrt feeds.
 
 | Device | Packages | Restart after upgrade |
 | --- | --- | --- |
@@ -72,7 +67,7 @@ function Install-MeshNode {
     param([string]$Address, [switch]$Controller, [switch]$Existing)
     $Names = @('mesh-agent','mesh-sync')
     if ($Controller) { $Names += @('mesh-controller','luci-app-mesh') }
-    $Files = @($Names | ForEach-Object { "${_}-0.6.0-r1.apk" })
+    $Files = @($Names | ForEach-Object { "${_}-0.7.0-r1.apk" })
     foreach ($File in $Files) {
         if (-not (Test-Path -LiteralPath $File)) { throw "Missing $File" }
         if (Test-Path -LiteralPath './SHA256SUMS') {
@@ -83,7 +78,7 @@ function Install-MeshNode {
     scp -O @Files "root@${Address}:/tmp/"
     if ($LASTEXITCODE) { throw "Copy failed on $Address" }
     $Paths = ($Files | ForEach-Object { "/tmp/$_" }) -join ' '
-    $Command = "apk update && apk add ucode-mod-socket ucode-mod-digest && apk add --allow-untrusted $Paths"
+    $Command = "apk update && apk add ucode-mod-socket ucode-mod-digest ucode-mod-uloop && apk add --allow-untrusted $Paths"
     if ($Existing) { $Command += ' && /etc/init.d/meshsync restart' }
     if ($Controller -and $Existing) { $Command += ' && /etc/init.d/meshmon restart' }
     if ($Controller) { $Command += ' && /etc/init.d/rpcd restart' }
@@ -94,7 +89,7 @@ function Install-MeshNode {
 
 Verify new SSH host fingerprints from the device through a trusted channel. If an address was reused from the Archer, investigate any changed fingerprint. Do not bypass host checking. If your SCP client lacks the legacy `-O` option, use a current OpenSSH client with legacy SCP support.
 
-**Existing house with a new attic AP** — run one line at a time. Skip devices already fully on 0.6.0. Upgrade the Flint before any agent because older controllers reject v3 snapshots. The last restart reconnects the upgraded agents.
+**Existing house with a new attic AP** — run one line at a time. Skip devices already fully on 0.7.0. Upgrade the Flint before any agent because older controllers reject v3 snapshots. The last restart reconnects the upgraded agents.
 
 ```powershell
 Install-MeshNode $Flint -Controller -Existing
@@ -131,7 +126,7 @@ for path in /sys/class/net/wan* /sys/class/net/lan* /sys/class/net/eth*; do
 done
 ```
 
-Use LuCI → Network → Wireless to create or enable two named personal Wi-Fi AP interfaces bridged to the intended LAN if necessary. Select one per band. On a clean AP the names may be default_radio0 and default_radio1. An open or disabled default interface is unsuitable. Use a protected profile such as WPA2-PSK with CCMP and an 8–63 character printable ASCII passphrase. Apply and wait for both radios to start. Confirm the names again with `mesh-sync list`. Inspect hidden and disabled flags in LuCI because the list omits them.
+Use LuCI → Network → Wireless to create or enable two named personal Wi-Fi AP interfaces bridged to the intended LAN if necessary. Select one per band. On a clean AP the names may be default_radio0 and default_radio1. An open or disabled default interface is unsuitable. Use a protected profile such as WPA2-PSK with CCMP and an 8–63 character printable ASCII passphrase. Apply and wait for both radios to start. Confirm the names again with `mesh-sync list`, which also shows the hidden and disabled flags.
 
 | Device | Previously selected main interfaces | Exclude |
 | --- | --- | --- |
@@ -184,7 +179,7 @@ Expect a running receiver. If bootstrapping floor1 for the first time, return to
 4. Paste the code into LuCI and select **Pair and check AP**. This grants restricted SSH access. The receiver checks the selected interfaces using a dummy profile.
 5. Check every target. Cancel if any recovery interface appears. **Enroll AP** enables sync and sends the current published profile. A change can briefly interrupt Wi-Fi. Canceling leaves the restricted keys installed. Use **New paired AP → Check AP** to resume.
 
-If no offer appears, verify the receiver is running, both devices use 0.6.0, and the same trusted LAN carries IPv4 broadcasts on UDP 45791. A usteer hint alone does not establish pairing. See [trust and recovery](DISCOVERY.md#trust-and-recovery) for key conflicts and interrupted pairing.
+If no offer appears, verify the receiver is running, both devices use 0.6.0 or later, and the same trusted LAN carries IPv4 broadcasts on UDP 45791. A usteer hint alone does not establish pairing. See [trust and recovery](DISCOVERY.md#trust-and-recovery) for key conflicts and interrupted pairing.
 
 ## 5. Verify
 
@@ -208,7 +203,7 @@ Run the correction only if needed. Confirm association, DHCP and connectivity on
 
 ## 6. Bootstrap a new house
 
-**Only for an uninitialized controller and new APs.** Version 0.6.0 needs a configured first AP (canary) and a published revision before LuCI pairing can add more nodes. Bootstrap floor1 manually once. Avoid this procedure on a Flint that already has revision 1.
+**Only for an uninitialized controller and new APs.** Version 0.6.0 and later need a configured first AP (canary) and a published revision before LuCI pairing can add more nodes. Bootstrap floor1 manually once. Avoid this procedure on a Flint that already has revision 1.
 
 1. Complete the fresh package installs in section 2. Run section 3 on floor1 with `ID=floor1`. On the Flint run `mesh-sync list`. Check that default_radio0 and default_radio1 are enabled, protected main APs with matching credentials. Adjust the example names throughout if necessary.
 2. **Flint SSH** — set the first AP address and verified uplink. This block stops if existing configuration is found.

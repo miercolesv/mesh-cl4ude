@@ -17,11 +17,11 @@ $Floor1 = '192.0.2.3'
 foreach ($Node in @($Flint,$Hall,$Floor1)) {
     $Packages = @('mesh-agent','mesh-sync')
     if ($Node -eq $Flint) { $Packages += @('mesh-controller','luci-app-mesh') }
-    $Files = @($Packages | ForEach-Object { "$_-0.6.0-r1.apk" })
+    $Files = @($Packages | ForEach-Object { "$_-0.7.0-r1.apk" })
     $Remote = ($Files | ForEach-Object { "/tmp/$_" }) -join ' '
     scp -O @Files "root@${Node}:/tmp/"
     if ($LASTEXITCODE) { throw "Copy failed on $Node" }
-    $Cmd = "apk update && apk add ucode-mod-socket ucode-mod-digest && apk add --allow-untrusted $Remote && /etc/init.d/meshsync restart"
+    $Cmd = "apk update && apk add ucode-mod-socket ucode-mod-digest ucode-mod-uloop && apk add --allow-untrusted $Remote && /etc/init.d/meshsync restart"
     if ($Node -eq $Flint) { $Cmd += ' && /etc/init.d/meshmon restart && /etc/init.d/rpcd restart' }
     ssh "root@$Node" $Cmd
     if ($LASTEXITCODE) { throw "Check $Node before continuing" }

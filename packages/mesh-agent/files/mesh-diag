@@ -1,0 +1,285 @@
+#!/usr/bin/ucode
+'use strict';
+// Read-only node diagnostics. Never prints SSIDs, passphrases, MAC addresses
+// or keys, so the output can be shared for review. Makes no ubus writes.
+const fs = require('fs');
+const ROOT = getenv('MESH_DIAG_ROOT') || '';
+const HZ = 100;
+const TOKEN = /^[a-zA-Z0-9_.-]{1,64}$/;
+
+let json_out = false, cpu = 0;
+for (let i = 0; i < length(ARGV); i++) {
+    if (ARGV[i] == '--json') json_out = true;
+    else if (ARGV[i] == '--cpu' && match(ARGV[i+1] || '', /^[0-9]{1,3}$/)) cpu = int(ARGV[++i]);
+    else {
+        warn('usage: mesh-diag [--json] [--cpu SECONDS]\n');
+        exit(2);
+    }
+}
+
+function read(path) { return fs.readfile(ROOT + path); }
+function readjson(path) {
+    try { let v = json(read(path)); return type(v) == 'object' ? v : null; } catch (e) { return null; }
+}
+function safe(v) { return type(v) == 'string' && match(v, TOKEN) ? v : null; }
+function version(v) { return type(v) == 'string' && match(v, /^[a-zA-Z0-9_.~+-]{1,64}$/) ? v : null; }
+
+let bus;
+try { bus = require('ubus').connect(); } catch (e) {}
+function call(obj, method) {
+    try { return bus ? bus.call(obj, method, {}) : null; } catch (e) { return null; }
+}
+let cursor;
+try {
+    cursor = ROOT ? require('uci').cursor(ROOT + '/etc/config', ROOT + '/tmp/.uci') :
+        require('uci').cursor();
+} catch (e) {}
+function conf(pkg, section) {
+    try { return cursor?.get_all(pkg, section); } catch (e) { return null; }
+}
+
+const report = { system:{}, packages:[], services:{}, radios:[], sync:null,
+    processes:[], warnings:[] };
+function warn_(text) { if (length(report.warnings) < 64) push(report.warnings, text); }
+if (!bus) warn_('ubus unavailable: service, radio and hostapd state unknown');
+
+// System identity and capacity
+let board = call('system', 'board');
+report.system = {
+    board: board?.board_name ?? null, model: board?.model ?? null,
+    release: board?.release?.version ?? null, revision: board?.release?.revision ?? null,
+    kernel: board?.kernel ?? null, uptime_s: null, mem_total_kb: null, mem_available_kb: null,
+    overlay_free_kb: null
+};
+let up = split(trim(read('/proc/uptime') || ''), ' ')[0];
+if (match(up || '', /^[0-9]+(\.[0-9]+)?$/)) report.system.uptime_s = int(up);
+for (let line in split(read('/proc/meminfo') || '', '\n')) {
+    let m = match(line, /^(MemTotal|MemAvailable):[ \t]+([0-9]+) kB/);
+    if (m) report.system[m[1] == 'MemTotal' ? 'mem_total_kb' : 'mem_available_kb'] = int(m[2]);
+}
+if (!ROOT) {
+    // Constant command. Busybox df prints 1K blocks.
+    let p = fs.popen('df -k /overlay 2>/dev/null || df -k / 2>/dev/null', 'r');
+    let out = p ? p.read('all') : '';
+    if (p) p.close();
+    let rows = split(trim(out || ''), '\n');
+    let cols = split(rows[length(rows) - 1] || '', /[ \t]+/);
+    if (length(rows) > 1 && match(cols[3] || '', /^[0-9]+$/)) report.system.overlay_free_kb = int(cols[3]);
+} else {
+    let v = trim(read('/overlay_free_kb') || '');
+    if (match(v, /^[0-9]+$/)) report.system.overlay_free_kb = int(v);
+}
+if (report.system.overlay_free_kb != null && report.system.overlay_free_kb < 1024)
+    warn_('overlay below 1 MiB free: pending sync changes need space for a wireless backup');
+
+// Installed packages from the apk v3 database (no lock, no network).
+let pkg = null, total = 0;
+function flush() {
+    if (pkg?.name && match(pkg.name, /^(mesh-|luci-app-mesh|ucode$|ucode-mod-(fs|ubus|uci|nl80211|socket|digest)$|usteer|dawn|wpad|hostapd$|dropbear$)/) &&
+        length(report.packages) < 64) {
+        push(report.packages, pkg);
+        if (match(pkg.name, /^(mesh-|luci-app-mesh)/)) total += pkg.installed_bytes ?? 0;
+    }
+    pkg = null;
+}
+for (let line in split(read('/lib/apk/db/installed') || '', '\n')) {
+    if (!length(line)) { flush(); continue; }
+    let k = substr(line, 0, 2), v = substr(line, 2);
+    pkg ??= { name:null, version:null, installed_bytes:null };
+    if (k == 'P:') pkg.name = safe(v);
+    else if (k == 'V:') pkg.version = version(v);
+    else if (k == 'I:' && match(v, /^[0-9]+$/)) pkg.installed_bytes = int(v);
+}
+flush();
+report.system.mesh_installed_bytes = total;
+if (!length(filter(report.packages, p => match(p.name, /^mesh-/))))
+    warn_('no mesh packages found in the apk database');
+
+// Services. Steering daemons are reported so ownership is visible.
+let services = call('service', 'list') || {};
+for (let name in ['meshmon', 'meshsync', 'usteer', 'dawn', 'rpcd']) {
+    let s = services[name];
+    if (!s) { report.services[name] = null; continue; }
+    let running = 0, count = 0;
+    for (let id, inst in (s.instances || {})) {
+        count++;
+        if (inst.running) running++;
+    }
+    report.services[name] = { instances:count, running };
+}
+if (report.services.usteer?.running && report.services.dawn?.running)
+    warn_('usteer and dawn are both running: two steering authorities');
+
+// Radios: configured band and netifd state.
+let wireless = call('network.wireless', 'status') || {};
+for (let radio, r in wireless) {
+    if (!safe(radio) || length(report.radios) >= 8) continue;
+    let c = conf('wireless', radio) || {}, ifaces = [];
+    for (let net in (r?.interfaces || []))
+        if (safe(net.section)) push(ifaces, net.section);
+    push(report.radios, { radio, band:safe(c.band), channel:safe(c.channel), htmode:safe(c.htmode),
+        country:safe(c.country), up:!!r?.up, pending:!!r?.pending, disabled:!!r?.disabled,
+        retry_setup_failed:!!r?.retry_setup_failed, interfaces:ifaces });
+    if (r?.disabled) warn_(radio + ' is disabled');
+    else if (!r?.up) warn_(radio + ' is not up' + (r?.retry_setup_failed ? ' (setup failed, see logread -e netifd)' : ''));
+}
+
+// Synchronization: same reason tokens as the mesh-sync receiver.
+const HINT = {
+    'radio-disabled': 'enable the radio in Network -> Wireless',
+    'radio-down': 'the radio is not up (wifi down, failed start or missing driver); check logread -e netifd -e hostapd',
+    'radio-pending': 'netifd is still configuring the radio; wait and repeat',
+    'no-interface': 'the radio is up but this interface has no device; check its network and mode',
+    'no-hostapd': 'hostapd has no object for this interface',
+    'hostapd-dfs': 'channel availability check in progress on a DFS channel; can take 60 s or longer',
+    'ssid-mismatch': 'hostapd serves another SSID than the verified profile',
+    'not-configured': 'the section is disabled, missing or not attached to a radio'
+};
+let local = conf('meshsync', 'local');
+if (local) {
+    let targets = type(local.target) == 'array' ? filter(local.target, safe) : [];
+    let agent = readjson('/etc/mesh-sync/agent.json');
+    let desired = readjson('/etc/mesh-sync/desired.json');
+    let ssid = agent?.profile?.ssid;
+    let s = report.sync = { id:safe(local.id), controller:local.controller == '1', canary:safe(local.canary),
+        verified_revision:agent?.revision ?? null, pending_revision:agent?.pending?.revision ?? null,
+        failed_revision:agent?.failed ?? null, desired_revision:desired?.revision ?? null, targets:[] };
+    if (!s.id) warn_('meshsync.local.id is missing or invalid');
+    if (!length(targets)) warn_('no sync targets selected');
+    if (s.pending_revision != null) warn_('a sync change is pending confirmation');
+    for (let name in slice(targets, 0, 16)) {
+        let c = conf('wireless', name) || {}, why = 'not-configured', hostapd = null;
+        for (let radio, r in wireless) {
+            for (let net in (r?.interfaces || [])) {
+                if (net.section !== name || why === null) continue;
+                if (r.disabled) why = 'radio-disabled';
+                else if (!r.up) why = 'radio-down';
+                else if (r.pending) why = 'radio-pending';
+                else if (!net.ifname) why = 'no-interface';
+                else {
+                    let b = call('hostapd.' + net.ifname, 'get_status');
+                    hostapd = { status:safe(b?.status), frequency_mhz:type(b?.freq) == 'int' ? b.freq : null,
+                        channel:type(b?.channel) == 'int' ? b.channel : null, radio };
+                    if (type(b?.status) != 'string') why = 'no-hostapd';
+                    else if (b.status !== 'ENABLED')
+                        why = substr('hostapd-' + lc(replace(b.status, /[^A-Za-z0-9]+/g, '-')), 0, 32);
+                    else if (ssid != null && b.ssid !== ssid) why = 'ssid-mismatch';
+                    else why = null;
+                }
+            }
+        }
+        let item = { section:name, device:safe(c.device), mode:safe(c.mode), disabled:c.disabled == '1',
+            hidden:c.hidden == '1', encryption:safe(c.encryption), hostapd,
+            ssid_matches_profile:ssid == null || !hostapd ? null : why !== 'ssid-mismatch', problem:why };
+        push(s.targets, item);
+        if (why) warn_('target ' + name + ': ' + why + ' - ' + (HINT[why] ?? 'check hostapd state'));
+        if (c.hidden == '1') warn_('target ' + name + ' is hidden: recovery networks belong outside sync');
+    }
+}
+
+// Mesh processes: memory and CPU. PSS shares library pages fairly.
+function ticks(pid) {
+    let st = read('/proc/' + pid + '/stat');
+    if (!st) return null;
+    let rest = split(substr(st, rindex(st, ')') + 2), ' ');
+    return int(rest[11]) + int(rest[12]);
+}
+function classify(cmd) {
+    if (match(cmd, /\/usr\/bin\/mesh-agent /)) return 'mesh-agent';
+    if (match(cmd, /\/usr\/bin\/mesh-controller /)) return 'mesh-controller';
+    if (match(cmd, /\/usr\/bin\/mesh-roam/)) return 'mesh-roam';
+    if (match(cmd, /\/usr\/share\/mesh-sync\/main\.uc|\/usr\/bin\/mesh-sync/)) return 'mesh-sync';
+    if (match(cmd, /dbclient .*(\/etc\/meshmon\.key|\/etc\/mesh-sync\/key)/)) return 'mesh-ssh';
+    return null;
+}
+let procs = [];
+for (let pid in (fs.lsdir(ROOT + '/proc') || [])) {
+    if (!match(pid, /^[0-9]+$/)) continue;
+    let cmd = join(' ', split(read('/proc/' + pid + '/cmdline') || '', chr(0)));
+    let name = classify(cmd);
+    if (!name || length(procs) >= 64) continue;
+    let p = { pid:int(pid), name, rss_kb:null, pss_kb:null, cpu_pct:null, t0:ticks(pid) };
+    for (let line in split(read('/proc/' + pid + '/status') || '', '\n')) {
+        let m = match(line, /^VmRSS:[ \t]+([0-9]+) kB/);
+        if (m) p.rss_kb = int(m[1]);
+    }
+    for (let line in split(read('/proc/' + pid + '/smaps_rollup') || '', '\n')) {
+        let m = match(line, /^Pss:[ \t]+([0-9]+) kB/);
+        if (m) p.pss_kb = int(m[1]);
+    }
+    push(procs, p);
+}
+function idle() {
+    let f = split(split(read('/proc/stat') || '', '\n')[0], /[ \t]+/);
+    if (f[0] != 'cpu') return null;
+    let sum = 0;
+    for (let i = 1; i < length(f); i++) sum += int(f[i]);
+    return { total:sum, idle:int(f[4]) + int(f[5] || 0) };
+}
+let s0 = idle();
+if (cpu > 0) {
+    sleep(cpu * 1000);
+    let s1 = idle();
+    for (let p in procs) {
+        let t1 = ticks(p.pid);
+        if (p.t0 != null && t1 != null && t1 >= p.t0)
+            p.cpu_pct = int(10000 * (t1 - p.t0) / (cpu * HZ)) / 100.0;
+    }
+    if (s0 && s1 && s1.total > s0.total)
+        report.system.cpu_busy_pct = int(10000 * (1 - (s1.idle - s0.idle) / (s1.total - s0.total))) / 100.0;
+}
+let pss = 0, cpu_sum = 0;
+for (let p in procs) {
+    delete p.t0;
+    pss += p.pss_kb ?? p.rss_kb ?? 0;
+    cpu_sum += p.cpu_pct ?? 0;
+}
+report.processes = procs;
+report.budget = { pss_kb:pss, cpu_pct_one_core:cpu > 0 ? cpu_sum : null,
+    installed_bytes:total, sampled_s:cpu };
+
+if (json_out) {
+    print(sprintf('%.J\n', report));
+    exit(0);
+}
+
+function show(v) { return v == null ? '-' : '' + v; }
+let sy = report.system;
+print(sprintf('%s · %s · OpenWrt %s %s · up %s s\n', show(sy.board), show(sy.model), show(sy.release),
+    show(sy.revision), show(sy.uptime_s)));
+print(sprintf('memory %s kB available of %s kB · overlay %s kB free\n', show(sy.mem_available_kb),
+    show(sy.mem_total_kb), show(sy.overlay_free_kb)));
+print('\nPackages\n');
+for (let p in report.packages)
+    print(sprintf('  %-28s %-16s %s\n', p.name, show(p.version), p.installed_bytes == null ? '' :
+        int(p.installed_bytes / 1024) + ' KiB'));
+print('\nServices\n');
+for (let name, s in report.services)
+    print(sprintf('  %-10s %s\n', name, s ? s.running + '/' + s.instances + ' running' :
+        bus ? 'not running' : 'unknown'));
+print('\nRadios\n');
+for (let r in report.radios)
+    print(sprintf('  %-8s band=%s channel=%s htmode=%s %s%s%s interfaces=%s\n', r.radio, show(r.band),
+        show(r.channel), show(r.htmode), r.disabled ? 'disabled' : r.up ? 'up' : 'down',
+        r.pending ? ' pending' : '', r.retry_setup_failed ? ' setup-failed' : '', join(',', r.interfaces)));
+if (report.sync) {
+    let s = report.sync;
+    print(sprintf('\nSync %s%s · verified r%s · desired r%s%s%s\n', show(s.id), s.controller ? ' (controller)' : '',
+        show(s.verified_revision), show(s.desired_revision),
+        s.pending_revision != null ? ' · pending r' + s.pending_revision : '',
+        s.failed_revision != null ? ' · rolled back r' + s.failed_revision : ''));
+    for (let t in s.targets)
+        print(sprintf('  %-14s %-8s %-10s %s\n', t.section, show(t.device), show(t.encryption),
+            t.problem ? 'PROBLEM ' + t.problem : 'serving' +
+            (t.hostapd?.frequency_mhz ? ' ' + t.hostapd.frequency_mhz + ' MHz' : '')));
+} else print('\nSync not configured\n');
+print('\nMesh processes\n');
+for (let p in report.processes)
+    print(sprintf('  %-16s pid %-6d PSS %s kB RSS %s kB%s\n', p.name, p.pid, show(p.pss_kb), show(p.rss_kb),
+        p.cpu_pct == null ? '' : ' CPU ' + p.cpu_pct + '%'));
+print(sprintf('  total %d kB (PSS, else RSS) · installed %d KiB%s\n', pss, int(total / 1024),
+    cpu > 0 ? sprintf(' · CPU %.2f%% of one core over %d s', cpu_sum, cpu) : ' · add --cpu 60 for CPU'));
+if (length(report.warnings)) {
+    print('\nCheck\n');
+    for (let w in report.warnings) print('  - ' + w + '\n');
+}

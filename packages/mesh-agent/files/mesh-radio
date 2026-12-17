@@ -1,0 +1,238 @@
+#!/usr/bin/ucode
+'use strict';
+// Operator-run channel survey for one AP radio. Scanning takes the radio off
+// its channel for a few seconds, so it never runs from a service or LuCI.
+// Output omits SSIDs and BSSIDs. Nothing here changes channel, width or power.
+const fs = require('fs');
+const DIR = '/var/run/mesh-radio/';
+const SCAN_FLAG_AP = 4;  // NL80211_SCAN_FLAG_AP
+const WIDTHS = { '1':20, '2':40, '3':80, '5':160 };  // nl80211_chan_width, 80+80 omitted
+
+function usage() {
+    warn('usage: mesh-radio list\n       mesh-radio survey DEV --yes [--no-save]\n');
+    exit(2);
+}
+
+let nl;
+try { nl = require('nl80211'); } catch (e) {}
+function req(cmd, flags, attrs) {
+    if (!nl) return null;
+    try { return nl.request(cmd, flags, attrs); } catch (e) { return null; }
+}
+const C = nl?.const ?? {};
+
+function freq(ch, band) {
+    if (band == 2) return ch == 14 ? 2484 : 2407 + 5 * ch;
+    if (band == 6) return ch == 2 ? 5935 : 5950 + 5 * ch;
+    return 5000 + 5 * ch;
+}
+function bandOf(f) { return f < 3000 ? 2 : f < 5925 ? 5 : 6; }
+function abs(x) { return x < 0 ? -x : x; }
+
+// Width and centre of a neighbouring BSS from HT, VHT and HE operation
+// elements. Unknown or contradictory elements fall back to 20 MHz.
+function block(primary, ies) {
+    let band = bandOf(primary), out = { center:primary, width:20 };
+    let ht, vht, he6;
+    for (let ie in (type(ies) == 'array' ? ies : [])) {
+        let d = ie?.data;
+        if (type(d) != 'string') continue;
+        if (ie.type == 61 && length(d) >= 2) ht = d;
+        else if (ie.type == 192 && length(d) >= 3) vht = d;
+        else if (ie.type == 255 && length(d) >= 7 && ord(d, 0) == 36) {
+            let p1 = ord(d, 2), p2 = ord(d, 3), off = 7;
+            if (p1 & 0x40) off += 3;
+            if (p1 & 0x80) off += 1;
+            if ((p2 & 0x02) && length(d) >= off + 5) he6 = substr(d, off, 5);
+        }
+    }
+    if (band == 6) {
+        if (!he6) return out;
+        let w = ord(he6, 1) & 3, c0 = freq(ord(he6, 2), 6), c1 = ord(he6, 3);
+        if (w == 1) return { center:c0, width:40 };
+        if (w == 2) return { center:c0, width:80 };
+        if (w == 3) return c1 && abs(c1 - ord(he6, 2)) == 8 ? { center:freq(c1, 6), width:160 } :
+            { center:c0, width:80 };
+        return out;
+    }
+    if (ht) {
+        let off = ord(ht, 1) & 3;
+        if ((ord(ht, 1) & 4) && (off == 1 || off == 3))
+            out = { center:primary + (off == 1 ? 10 : -10), width:40 };
+    }
+    if (band == 5 && vht && out.width == 40) {
+        let w = ord(vht, 0), s0 = ord(vht, 1), s1 = ord(vht, 2);
+        if (w == 1 && s1 && abs(s1 - s0) == 8) out = { center:freq(s1, 5), width:160 };
+        else if (w == 1 || w == 3) out = { center:freq(s0, 5), width:80 };
+        else if (w == 2) out = { center:freq(s0, 5), width:160 };
+        if (abs(out.center - primary) > (out.width - 20) / 2) out = { center:primary, width:20 };
+    }
+    return out;
+}
+
+function interfaces() {
+    let out = [];
+    for (let i in (req(C.NL80211_CMD_GET_INTERFACE, C.NLM_F_DUMP, {}) || [])) {
+        if (i.iftype !== C.NL80211_IFTYPE_AP || type(i.ifname) != 'string' || !i.wiphy_freq) continue;
+        push(out, { dev:i.ifname, wiphy:i.wiphy, frequency_mhz:i.wiphy_freq,
+            width_mhz:WIDTHS[i.channel_width] ?? null, center_mhz:i.center_freq1 ?? null,
+            mac:lc(i.mac || '') });
+    }
+    return out;
+}
+
+function survey(dev) {
+    let out = {};
+    for (let row in (req(C.NL80211_CMD_GET_SURVEY, C.NLM_F_DUMP, { dev }) || [])) {
+        let s = row?.survey_info;
+        if (type(s?.frequency) == 'int' && type(s.time) == 'int' && type(s.busy) == 'int')
+            out[s.frequency] = { time:s.time, busy:s.busy };
+    }
+    return out;
+}
+
+function saved(dev) {
+    try { return json(fs.readfile(DIR + dev + '.json')); } catch (e) { return null; }
+}
+
+let cmd = ARGV[0];
+if (cmd == 'list' && length(ARGV) == 1) {
+    for (let i in interfaces()) {
+        let s = saved(i.dev);
+        print(sprintf('%-12s phy%s %d MHz width %s centre %s%s\n', i.dev, i.wiphy, i.frequency_mhz,
+            i.width_mhz ?? '?', i.center_mhz ?? '?',
+            s?.measured ? sprintf(' · survey %ds old', time() - s.measured) : ''));
+    }
+    exit(0);
+}
+let save = true;
+if (cmd != 'survey' || !match(ARGV[1] || '', /^[a-zA-Z0-9_.-]{1,15}$/)) usage();
+let yes = false;
+for (let a in slice(ARGV, 2)) {
+    if (a == '--yes') yes = true;
+    else if (a == '--no-save') save = false;
+    else usage();
+}
+const dev = ARGV[1];
+let me = filter(interfaces(), i => i.dev === dev)[0];
+if (!me) { warn('no AP interface ' + dev + ' (see mesh-radio list)\n'); exit(1); }
+const band = bandOf(me.frequency_mhz), width = me.width_mhz;
+if (band == 6 || !width || (band == 2 && width != 20)) {
+    warn('surveys support 20 MHz on 2.4 GHz and 20-160 MHz on 5 GHz\n');
+    exit(1);
+}
+if (!yes) {
+    warn('A survey scans every channel and briefly takes ' + dev + ' off its channel.\n' +
+        'Clients on this radio can see a short interruption. Run off-peak, one radio at a time,\n' +
+        'and repeat with --yes to proceed.\n');
+    exit(1);
+}
+
+// Regulatory flags come from the driver for the active domain.
+let phy = req(C.NL80211_CMD_GET_WIPHY, C.NLM_F_DUMP, { wiphy:me.wiphy, split_wiphy_dump:true });
+if (type(phy) == 'array') phy = phy[0];
+let channels = {};
+for (let b in (phy?.wiphy_bands || []))
+    for (let f in (b?.freqs || []))
+        if (type(f?.freq) == 'int' && bandOf(f.freq) == band)
+            channels[f.freq] = { ok:!f.disabled && !(f.no_ir && !f.radar), dfs:!!f.radar };
+let reg = req(C.NL80211_CMD_GET_REG, 0, { wiphy:me.wiphy }) || req(C.NL80211_CMD_GET_REG, 0, {});
+let country = type(reg?.reg_alpha2) == 'string' ? reg.reg_alpha2 : null;
+
+let before = survey(dev), started = clock(true);
+if (req(C.NL80211_CMD_TRIGGER_SCAN, 0, { dev, scan_flags:SCAN_FLAG_AP }) == null && nl?.error()) {
+    warn('scan refused: ' + nl.error() + '\n');
+    exit(1);
+}
+let done = null;
+try { done = nl.waitfor([C.NL80211_CMD_NEW_SCAN_RESULTS, C.NL80211_CMD_SCAN_ABORTED], 20000); } catch (e) {}
+if (done?.cmd === C.NL80211_CMD_SCAN_ABORTED) { warn('scan aborted\n'); exit(1); }
+let elapsed = clock(true)[0] - started[0] + 1;
+let after = survey(dev);
+
+// Busy percentage per 20 MHz channel over the scan. Drivers differ: some keep
+// cumulative counters, which always grow on the operating channel; others
+// report only the last dwell and restart each scan. Use deltas only when the
+// counters behave cumulatively, otherwise the readings left by this scan.
+let busy = {}, op = me.frequency_mhz, cumulative = !!(before[op] && after[op] &&
+    after[op].time > before[op].time);
+for (let f, a in after)
+    if (before[f] && (a.time < before[f].time || a.busy < before[f].busy)) cumulative = false;
+for (let f, a in after) {
+    let b = before[f];
+    if (cumulative) {
+        if (b && a.time > b.time && a.busy - b.busy <= a.time - b.time)
+            busy[f] = int(1000 * (a.busy - b.busy) / (a.time - b.time)) / 10.0;
+    } else if (a.time > 0 && a.busy <= a.time)
+        busy[f] = int(1000 * a.busy / a.time) / 10.0;
+}
+
+// Own BSSIDs are not neighbours. Other mesh APs are, and stay in the list.
+let own = {};
+for (let i in interfaces()) own[i.mac] = true;
+let seen = {}, neighbors = [];
+for (let row in (req(C.NL80211_CMD_GET_SCAN, C.NLM_F_DUMP, { dev }) || [])) {
+    let b = row?.bss;
+    if (type(b?.frequency) != 'int' || bandOf(b.frequency) != band || type(b.signal_mbm) != 'int' ||
+        type(b.seen_ms_ago) != 'int' || b.seen_ms_ago > (elapsed + 5) * 1000) continue;
+    let mac = lc(b.bssid || '');
+    if (own[mac]) continue;
+    let k = block(b.frequency, b.information_elements || b.beacon_ies);
+    let dbm = int(b.signal_mbm / 100);
+    if (dbm >= 0 || dbm < -127) continue;
+    // Several SSIDs from one radio differ only in low or locally administered bits.
+    let parts = split(mac, ':'), key = mac;
+    if (length(parts) == 6)
+        key = sprintf('%02x:%s:%s:%s:%s:%x', hex(parts[0]) & 0xfd, parts[1], parts[2], parts[3], parts[4],
+            hex(parts[5]) >> 4) + '/' + b.frequency + '/' + k.center + '/' + k.width;
+    if (seen[key] && seen[key].dbm >= dbm) continue;
+    let item = { primary:b.frequency, center:k.center, width:k.width, dbm };
+    if (seen[key]) for (let i = 0; i < length(neighbors); i++) if (neighbors[i] === seen[key]) neighbors[i] = item;
+    if (!seen[key]) push(neighbors, item);
+    seen[key] = item;
+}
+sort(neighbors, (a, b) => b.dbm - a.dbm);
+neighbors = slice(neighbors, 0, 64);
+
+// Candidate blocks at the current width. A block needs every sub-channel
+// present; its busy time is the busiest measured sub-channel, because the
+// bonded channel is only as free as its busiest part.
+const CENTERS = { '20':[], '40':[38,46,54,62,102,110,118,126,134,142,151,159,167,175],
+    '80':[42,58,106,122,138,155,171], '160':[50,114,163] };
+let blocks = [];
+if (width == 20) {
+    for (let f in keys(channels)) push(blocks, int(f));
+} else for (let ch in CENTERS[width]) push(blocks, freq(ch, 5));
+let candidates = [];
+for (let center in blocks) {
+    let subs = [];
+    for (let f = center - (width - 20) / 2; f <= center + (width - 20) / 2; f += 20) push(subs, f);
+    let ok = true, dfs = false, worst = -1;
+    for (let f in subs) {
+        let c = channels[f];
+        if (!c) { ok = null; break; }
+        ok = ok && c.ok;
+        dfs = dfs || c.dfs;
+        worst = busy[f] == null || worst == null ? null : (busy[f] > worst ? busy[f] : worst);
+    }
+    if (ok === null || worst == null || length(candidates) >= 64) continue;
+    // One candidate per block: the current primary, else the quietest sub-channel.
+    let primary = subs[0];
+    for (let f in subs)
+        if (f == me.frequency_mhz || (primary != me.frequency_mhz && busy[f] < busy[primary])) primary = f;
+    push(candidates, { primary, center, width, busy:worst, allowed:ok, dfs });
+}
+
+let id;
+try { id = require('uci').cursor().get('meshsync', 'local', 'id'); } catch (e) {}
+let result = { node:id ?? null, dev, country, measured:time(), primary:me.frequency_mhz, width,
+    channels:candidates, neighbors };
+if (save) {
+    fs.mkdir(DIR, 0755);
+    let body = sprintf('%J', result);
+    if (fs.writefile(DIR + dev + '.tmp', body) != length(body) || !fs.rename(DIR + dev + '.tmp', DIR + dev + '.json'))
+        warn('could not save the survey for the agent stream\n');
+}
+print(sprintf('%.J\n', result));
+let mine = filter(candidates, c => c.primary == me.frequency_mhz)[0];
+if (!mine) warn('The current channel has no busy measurement. Advice will hold.\n');

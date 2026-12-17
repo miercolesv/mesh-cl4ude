@@ -1,0 +1,130 @@
+#!/usr/bin/env python3
+"""Pseudonymize mesh traces before sharing them.
+
+Reads JSON or JSON Lines (agent snapshots, mesh-roam samples and replays,
+roam_probe reports, mesh-diag output) and writes the same structure with:
+
+- every MAC address, also inside longer strings, replaced by a stable
+  locally administered pseudonym,
+- SSIDs replaced by ssid-XXXXXX and boot IDs by a stable fake UUID,
+- credential-looking fields (key, password, psk, sae_password, token, code)
+  removed.
+
+The same --key-file gives the same pseudonyms across files, so walks can be
+correlated. Without it a random key is used and the mapping is lost on exit.
+Keep the key file private: it allows re-identification by brute force.
+"""
+import argparse
+import hashlib
+import hmac
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+MAC = re.compile(r'(?<![0-9A-Fa-f:])([0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5})(?![0-9A-Fa-f:])')
+UUID = re.compile(r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')
+SECRET_KEYS = {'key', 'password', 'passphrase', 'psk', 'sae_password', 'wpa_psk', 'token', 'code',
+               'secret', 'proof'}
+SSID_KEYS = {'ssid'}
+
+
+class Pseudonymizer:
+    def __init__(self, key):
+        self.key = key
+
+    def digest(self, kind, value):
+        return hmac.new(self.key, f'{kind}:{value}'.encode(), hashlib.sha256).digest()
+
+    def mac(self, value):
+        d = bytearray(self.digest('mac', value.lower())[:6])
+        d[0] = (d[0] & 0xfc) | 0x02  # locally administered, unicast
+        return ':'.join(f'{b:02x}' for b in d)
+
+    def text(self, value):
+        return MAC.sub(lambda m: self.mac(m.group(1)), value)
+
+    def ssid(self, value):
+        return 'ssid-' + self.digest('ssid', value).hex()[:6]
+
+    def uuid(self, value):
+        h = self.digest('uuid', value).hex()
+        return f'{h[:8]}-{h[8:12]}-4{h[13:16]}-8{h[17:20]}-{h[20:32]}'
+
+    def walk(self, x, field=None):
+        if isinstance(x, dict):
+            out = {}
+            for k, v in x.items():
+                if k.lower() in SECRET_KEYS and isinstance(v, (str, int)) and not isinstance(v, bool):
+                    continue
+                out[self.text(k)] = self.walk(v, k.lower())
+            return out
+        if isinstance(x, list):
+            return [self.walk(v, field) for v in x]
+        if isinstance(x, str):
+            if field in SSID_KEYS:
+                return self.ssid(x)
+            if field in ('boot_id', 'epoch') and UUID.match(x):
+                return self.uuid(x)
+            return self.text(x)
+        return x
+
+
+def load_key(path):
+    if path is None:
+        return os.urandom(32)
+    p = Path(path)
+    if not p.exists():
+        old = os.umask(0o077)
+        try:
+            p.write_bytes(os.urandom(32).hex().encode() + b'\n')
+        finally:
+            os.umask(old)
+    key = bytes.fromhex(p.read_text().strip())
+    if len(key) < 16:
+        raise SystemExit('key file must hold at least 16 random bytes in hex')
+    return key
+
+
+def sanitize(stream, out, p):
+    data = stream.read()
+    try:
+        out.write(json.dumps(p.walk(json.loads(data)), indent=2) + '\n')
+        return
+    except json.JSONDecodeError:
+        pass
+    for number, line in enumerate(data.splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            value = json.loads(line)
+        except json.JSONDecodeError:
+            raise SystemExit(f'line {number}: not JSON; refusing to pass it through')
+        out.write(json.dumps(p.walk(value), separators=(',', ':')) + '\n')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('files', nargs='*', type=Path, help='input files (default stdin)')
+    parser.add_argument('--key-file', help='hex key file, created if missing, for stable pseudonyms')
+    parser.add_argument('--out-dir', type=Path, help='write NAME.shared.* here instead of stdout')
+    args = parser.parse_args()
+    p = Pseudonymizer(load_key(args.key_file))
+    if not args.files:
+        return sanitize(sys.stdin, sys.stdout, p)
+    for f in args.files:
+        with f.open() as stream:
+            if args.out_dir:
+                args.out_dir.mkdir(parents=True, exist_ok=True)
+                name = f.name.replace('.local', '')
+                target = args.out_dir / (Path(name).stem + '.shared' + (f.suffix or '.json'))
+                with target.open('x') as out:
+                    sanitize(stream, out, p)
+                print(target)
+            else:
+                sanitize(stream, sys.stdout, p)
+
+
+if __name__ == '__main__':
+    main()

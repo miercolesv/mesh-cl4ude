@@ -1,6 +1,6 @@
 # Centralized SSID sync · 0.3.1
 
-**Upgrading an existing mesh to 0.6.0?** Use the [controller-first instructions](DISCOVERY.md#upgrade-existing-nodes) for the new dependencies and startup order.
+**Upgrading an existing mesh to 0.7.0?** Use the [upgrade guide](UPGRADE.md). It lists the new dependency and the controller-first order.
 
 For an existing 0.3.0 deployment use the [LuCI upgrade guide](LUCI.md). These instructions cover first-time setup.
 
@@ -18,15 +18,15 @@ Extract the development ZIP. Use trusted builds and verify SHA256SUMS. Replace t
 $Flint = "192.168.1.1"
 $Hall = "192.168.1.2"
 $Floor1 = "192.168.1.3"
-scp -O mesh-sync-0.6.0-r1.apk mesh-controller-0.6.0-r1.apk luci-app-mesh-0.6.0-r1.apk "root@${Flint}:/tmp/"
-scp -O mesh-sync-0.6.0-r1.apk "root@${Hall}:/tmp/"
-scp -O mesh-sync-0.6.0-r1.apk "root@${Floor1}:/tmp/"
+scp -O mesh-sync-0.7.0-r1.apk mesh-controller-0.7.0-r1.apk luci-app-mesh-0.7.0-r1.apk "root@${Flint}:/tmp/"
+scp -O mesh-sync-0.7.0-r1.apk "root@${Hall}:/tmp/"
+scp -O mesh-sync-0.7.0-r1.apk "root@${Floor1}:/tmp/"
 ```
 
 On the Flint run
 
 ```sh
-apk add --allow-untrusted /tmp/mesh-sync-0.6.0-r1.apk /tmp/mesh-controller-0.6.0-r1.apk /tmp/luci-app-mesh-0.6.0-r1.apk &&
+apk add --allow-untrusted /tmp/mesh-sync-0.7.0-r1.apk /tmp/mesh-controller-0.7.0-r1.apk /tmp/luci-app-mesh-0.7.0-r1.apk &&
 /etc/init.d/meshmon restart &&
 /etc/init.d/rpcd restart
 mesh-sync list
@@ -35,7 +35,7 @@ mesh-sync list
 On each Cudy run
 
 ```sh
-apk add --allow-untrusted /tmp/mesh-sync-0.6.0-r1.apk
+apk add --allow-untrusted /tmp/mesh-sync-0.7.0-r1.apk
 mesh-sync list
 ```
 
@@ -114,6 +114,8 @@ mesh-sync status
 
 Publish stores the new desired revision before the first transfer. It tries floor1 first, then other enrolled APs, then the local Flint. A fresh SSH command confirms each changed remote AP after netifd reports its mapped interfaces up and hostapd reports enabled BSSs with the requested SSID. The local Flint uses the same receiver locally. After a successful deployment check client association and DHCP on each band. Refresh LuCI with Ctrl+F5 to see sync state.
 
+An AP whose settings already match but whose target is not serving reports `inactive` with the section and reason, e.g. `hall inactive wifinet3:radio-down`. Nothing is written to it, so it does not stop the pass. The first AP still has to verify before the others. See [diagnosing an inactive AP](INSTALL.md#if-an-ap-reports-inactive).
+
 The controller reconciles about 30 seconds after each pass. It sends only the latest desired revision to returning APs. An offline first AP blocks a new revision until it verifies. Other offline peers catch up later. Failure during verification stops further changes in that pass. Already confirmed nodes retain their revision. A repeated matching revision causes no reload. A local change at the same revision reports local-drift. Review it and publish a fresh revision to overwrite it intentionally.
 
 For subsequent changes run on the Flint
@@ -124,6 +126,10 @@ mesh-sync preview
 ```
 
 Review the result before running `mesh-sync publish`. A busy response means another pass owns the controller lock. Retry after that pass finishes. The status dashboard shows the last recorded result even during a pass.
+
+## Fast-roaming options
+
+From 0.7.0 the profile can also carry 802.11r/k/v for every managed interface: `mesh-sync roaming on`, then preview and publish. See [STEERING.md](STEERING.md).
 
 ## Rollback and recovery
 

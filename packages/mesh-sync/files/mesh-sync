@@ -9,9 +9,48 @@ case "$1" in
         printf 'Security psk2 / psk2+ccmp / sae-mixed / sae (blank keeps draft) > '
         IFS= read -r mode || exit 1
         printf 'Passphrase (hidden, blank keeps draft) > '
+        # shellcheck disable=SC3045 # busybox ash supports read -s
         IFS= read -rs pass || exit 1
         printf '\n'
         printf '%s\n%s\n%s\n' "$ssid" "$mode" "$pass" | /usr/bin/mesh-sync save-draft ;;
+    steering)
+        # Switch this node between shadow observation and active steering.
+        # Active mode stops usteer here and remembers whether it was enabled.
+        prev=/etc/mesh-sync/usteer.prev
+        case "${2:-}" in
+            active)
+                [ -n "$(uci -q get meshsync.local.id)" ] || { echo 'configure-local-id' >&2; exit 1; }
+                for s in $(uci -q get meshsync.local.target); do
+                    # shellcheck disable=SC2015 # the error branch runs when either test fails
+                    [ "$(uci -q get "wireless.$s.bss_transition")" = 1 ] &&
+                    { [ "$(uci -q get "wireless.$s.ieee80211k")" = 1 ] ||
+                      [ "$(uci -q get "wireless.$s.rrm_neighbor_report")" = 1 ]; } ||
+                    { echo "802.11k/v are off on $s. Publish with 'mesh-sync roaming on' first." >&2; exit 1; }
+                done
+                if [ -x /etc/init.d/usteer ]; then
+                    if [ ! -e "$prev" ]; then
+                        if /etc/init.d/usteer enabled; then echo enabled > "$prev"; else echo disabled > "$prev"; fi
+                    fi
+                    /etc/init.d/usteer stop
+                    /etc/init.d/usteer disable
+                fi
+                if [ -x /etc/init.d/dawn ] && /etc/init.d/dawn running 2>/dev/null; then
+                    echo 'DAWN is running. Stop it before active steering.' >&2; exit 1
+                fi
+                uci set meshsync.local.steering=active && uci commit meshsync || exit 1
+                echo 'Active steering enabled on this node. Restart meshmon on the controller to reconnect agents.' ;;
+            shadow)
+                uci -q delete meshsync.local.steering
+                uci commit meshsync
+                if [ -x /etc/init.d/usteer ] && [ "$(cat "$prev" 2>/dev/null)" = enabled ]; then
+                    /etc/init.d/usteer enable
+                    /etc/init.d/usteer start
+                fi
+                rm -f "$prev"
+                echo 'Shadow mode. usteer is back in its previous state.' ;;
+            '') echo "steering $(uci -q get meshsync.local.steering || echo shadow)" ;;
+            *) echo 'usage: mesh-sync steering [active|shadow]' >&2; exit 2 ;;
+        esac ;;
     guard-loop|sync-loop)
         if [ "$1" = guard-loop ]; then job=guard; interval=3
         else job=reconcile; interval=30; fi
@@ -22,6 +61,9 @@ case "$1" in
                 while [ "$remaining" -gt 0 ]; do
                     if [ -f /var/run/mesh-sync/queue ]; then
                         /usr/bin/mesh-sync web
+                    fi
+                    if [ -f /var/run/mesh-sync/steer ]; then
+                        /usr/bin/mesh-sync steer
                     fi
                     sleep 1
                     remaining=$((remaining - 1))

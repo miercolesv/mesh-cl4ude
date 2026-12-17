@@ -41,6 +41,16 @@ for first, event in zip(events[:4], events[4:]):
         nodes[-1].update(port='eth0', inferred=True, min_mbps=1000, uplink='slow', weak=1,
                          links=[dict(dev='eth0', carrier=True, speed_mbps=100, duplex='full')])
 nodes.sort(key=lambda n: list(labels).index(n['id']))
+# A synthetic streamed survey from mesh-radio on the first floor's 5 GHz radio.
+floor1 = next(n for n in nodes if n['id'] == 'floor1')
+five = next(r for r in floor1['radios'] if r['frequency_mhz'] > 5000)
+floor1['rf'] = [dict(dev=five['dev'], country='IE', age_s=120, primary=five['frequency_mhz'], width=20,
+                     channels=[dict(primary=five['frequency_mhz'], center=five['frequency_mhz'], width=20,
+                                    busy=48.0, allowed=True, dfs=False),
+                               dict(primary=5745, center=5745, width=20, busy=6.5, allowed=True, dfs=False),
+                               dict(primary=5260, center=5260, width=20, busy=2.0, allowed=True, dfs=True)],
+                     neighbors=[dict(primary=five['frequency_mhz'], center=five['frequency_mhz'], width=20,
+                                     dbm=-58)])]
 out = root / 'build/demo.html'
 out.parent.mkdir(exist_ok=True)
 # Set LUCI_THEME to a local LuCI theme directory for a styled preview.
@@ -68,18 +78,21 @@ const meta = {ssid:'Home', encryption:'psk2+ccmp',revision:2,canary:'floor1',con
 for (const n of nodes) Object.assign(n,{enrolled:n.id!=='attic',host:n.id+'.lan',
     sync:n.id==='attic'?null:{revision:2,state:'verified',age:4}});
 nodes[1].observed = {state:'inferred',parent:'flint',parent_port:'lan1',port:'eth0',mismatch:true};
+nodes[1].sync = {revision:2,state:'inactive',age:4,missing:[{section:'wifinet3',why:'radio-down'}]};
 let discovery = {seconds:0,offers:[],hints:['192.0.2.34']};
 const modal=document.querySelector('#modal');
 const ui={showModal(title,items){modal.replaceChildren(...items)},hideModal(){modal.replaceChildren()}};
 let pending;
 const rpc={declare:({method})=>async(...args)=>{
     if(method==='status')return {nodes};
-    if(method==='roaming')return {seen:90,revision:2,sources:['flint','floor1'],excluded:['hall'],
+    if(method==='roaming')return {seen:90,revision:2,mode:'active',sources:['flint','floor1'],excluded:['hall'],
+        steers:[{mac:'02:00:00:00:01:0c',from:'flint',to:'floor1',state:'submitted',age:12}],
         trial:{mac:'02:00:00:00:01:0d',from:'floor1',to:'flint',state:'target-authorized',age:90},
         clients:[{mac:'02:00:00:00:01:0c',source:'flint',signal:-79,baseline:'IDLE',
             to:'floor1',gain:9,reason:'would suggest'}],
         history:[{at:50,mac:'02:00:00:00:01:0d',kind:'association changed',from:'floor1',to:'flint'}]};
-    if(method==='summary')return {...meta,discovery,nodes:nodes.map(n=>({...n,...n.sync}))};
+    if(method==='summary')return {...meta,discovery,nodes:nodes.map(n=>({...n,...n.sync,
+        missing:(n.sync?.missing||[]).map(m=>m.section+': '+m.why)}))};
     if(method==='submit'){
         const [action,raw]=args,data=JSON.parse(raw);
         if(action==='discover'){

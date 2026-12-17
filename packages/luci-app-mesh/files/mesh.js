@@ -54,6 +54,19 @@ function alerts(n) {
     }
     return list;
 }
+const REASONS = {
+    'radio-disabled':'radio disabled', 'radio-down':'radio down', 'radio-pending':'radio starting',
+    'no-interface':'no interface', 'no-hostapd':'hostapd missing', 'no-bssid':'no BSSID',
+    'ssid-mismatch':'other SSID', 'not-configured':'section not active', 'hostapd-dfs':'DFS channel check'
+};
+function syncState(s) {
+    const text = 'r' + s.revision + ' · ' + s.state + ' · ' + s.age + 's ago';
+    if (!s.missing?.length) return text;
+    const box = el('div', '', text);
+    for (const m of s.missing)
+        box.append(el('div', 'label warning', m.section + ': ' + (REASONS[m.why] || m.why)));
+    return box;
+}
 function path(n, nodes) {
     const seen = new Set([n.id]), parts = [];
     while (n.parent) {
@@ -85,7 +98,7 @@ function clients(nodes) {
 // or a full bonded channel from the reported primary frequency alone.
 function rankSurvey(s, nodes, now) {
     const n = nodes.find(n => n.id === s.node);
-    const radio = n?.radios?.find(r => r.dev === s.dev);
+    const radio = n?.radios?.find(r => (r.devices || [r.dev]).includes(s.dev));
     const widthOK = w => [20, 40, 80, 160].includes(w);
     const percent = v => Number.isFinite(v) && v >= 0 && v <= 100;
     const validBlock = b => Number.isInteger(b.center) && b.center >= 2400 && b.center <= 7125 &&
@@ -115,14 +128,29 @@ function rankSurvey(s, nodes, now) {
         }
         overlap = Math.min(1, overlap);
         const cost = 0.5 * c.busy/100 + 0.4 * overlap + (c.primary === s.primary ? 0 : 0.1);
-        scores.push({ primary:c.primary, busy:c.busy, overlap, cost });
+        scores.push({ primary:c.primary, center:c.center, busy:c.busy, overlap, cost });
     }
     const current = scores.find(c => c.primary === s.primary);
     if (!current || scores.length < 2) throw Error('Need the current channel and an eligible alternative.');
     scores.sort((a,b) => a.cost-b.cost);
     const best = scores[0], gain = current.cost-best.cost;
-    const change = gain >= 0.10-1e-9 && scores[1].cost-best.cost > 1e-9;
+    // A tie between different blocks holds. Primaries inside one block share its evidence.
+    const tie = scores.some(c => c !== best && c.center !== best.center && c.cost-best.cost <= 1e-9);
+    const change = gain >= 0.10-1e-9 && !tie && best.center !== current.center;
     return { scores, choice:change ? best.primary : current.primary, change };
+}
+
+function showSurvey(box, survey, nodes, title) {
+    try {
+        const result = rankSurvey(survey, nodes, Math.floor(Date.now()/1000));
+        box.append(el('h4', '', title || (survey.node + ' · ' + survey.dev + ' · ' + survey.country + ' · ' + survey.width + ' MHz')),
+            el('p', '', (result.change ? 'Review candidate ' : 'Hold ') + result.choice + ' MHz'),
+            table(['Primary MHz','Busy','Weighted overlap','Cost'], result.scores.map(c =>
+                [c.primary, c.busy + '%', c.overlap.toFixed(2), c.cost.toFixed(3)])));
+    } catch (e) {
+        if (title) box.append(el('h4', '', title));
+        box.append(el('p', 'alert-message warning', 'Hold current channel. ' + e.message));
+    }
 }
 
 function advice(box, nodes, survey, setSurvey) {
@@ -135,6 +163,19 @@ function advice(box, nodes, survey, setSurvey) {
             return [node.label, radio.dev, radio.channel, radio.frequency_mhz, display(radio.busy_pct, '%'),
                 peers.map(p => p.node.label).join(', ') || '—'];
         })));
+    // Surveys run by an operator with mesh-radio on the AP and streamed by its agent.
+    const live = [];
+    for (const n of nodes) for (const s of n.rf || []) live.push({ n, s });
+    box.append(el('h3', '', 'Measured surveys'),
+        el('p', '', 'From mesh-radio survey on each AP, up to 15 minutes old. Change one AP at a time and survey again before the next.'));
+    if (!live.length)
+        box.append(el('p', '', 'No recent survey. Run mesh-radio survey on an AP off-peak to compare channels.'));
+    for (const { n, s } of live) {
+        const measured = Math.floor(Date.now()/1000) - s.age_s - (n.age || 0);
+        showSurvey(box, { ...s, node:n.id, measured }, nodes,
+            n.label + ' · ' + s.dev + ' · ' + (s.country || '—') + ' · ' + s.width + ' MHz · ' +
+            (s.age_s + (n.age || 0)) + 's old · ' + s.neighbors.length + ' neighbouring radios');
+    }
     box.append(el('h3', '', 'Compare a measured survey'),
         el('p', '', 'Local JSON only. Check allowed channels and width against the AP first. DFS blocks are excluded. This page cannot change channels.'));
     const input = el('input', 'cbi-input-file');
@@ -150,24 +191,21 @@ function advice(box, nodes, survey, setSurvey) {
     };
     box.append(input);
     if (!survey) return box.append(el('p', '', 'Hold current channels until comparable measurements are available.'));
-    try {
-        const result = rankSurvey(survey, nodes, Math.floor(Date.now()/1000));
-        box.append(el('h4', '', survey.node + ' · ' + survey.dev + ' · ' + survey.country + ' · ' + survey.width + ' MHz'),
-            el('p', '', (result.change ? 'Review candidate ' : 'Hold ') + result.choice + ' MHz'),
-            table(['Primary MHz','Busy','Weighted overlap','Cost'], result.scores.map(c =>
-                [c.primary, c.busy + '%', c.overlap.toFixed(2), c.cost.toFixed(3)])));
-    } catch (e) { box.append(el('p', 'alert-message warning', 'Hold current channel. ' + e.message)); }
+    showSurvey(box, survey, nodes);
 }
 
 function roaming(box, data, nodes) {
-    box.append(el('h3', '', 'Roaming · Shadow mode'),
-        el('p', '', 'Observation only. Existing steering settings stay in control. A suggestion sends no request.'));
+    const active = data?.mode === 'active';
+    box.append(el('h3', '', active ? 'Roaming · Active steering' : 'Roaming · Shadow mode'),
+        el('p', '', active ?
+            'The controller is the only steering authority. It sends one voluntary 802.11v request when a client clears the thresholds, never a forced disconnect.' :
+            'Observation only. Existing steering settings stay in control. A suggestion sends no request.'));
     if (!data || data.unavailable || !data.revision) {
         box.append(el('p', 'alert-message warning', 'Waiting for the roaming worker and a published profile.'));
         return;
     }
     const label = id => nodes.find(n => n.id === id)?.label || id;
-    box.append(el('p', '', 'Profile r' + data.revision + ' · usteer data from ' +
+    box.append(el('p', '', 'Profile r' + data.revision + (active ? ' · AP measurements from ' : ' · usteer data from ') +
         (data.sources.map(label).join(', ') || 'no APs')));
     if (data.trial) {
         const t = data.trial;
@@ -181,10 +219,15 @@ function roaming(box, data, nodes) {
             '. Check agent version, synchronization status, maintenance and wired links.'));
     box.append(el('h3', '', 'Current decisions'),
         el('p', '', 'RSSI is measured by the serving AP. Gain compares paired client beacon reports on the same band. A dash means no usable measurement.'),
-        table(['Station', 'Serving AP', 'RSSI', 'usteer state', 'Candidate', 'Gain', 'Decision'],
+        table(['Station', 'Serving AP', 'RSSI', active ? 'State' : 'usteer state', 'Candidate', 'Gain', 'Decision'],
             data.clients.map(c => [c.mac, label(c.source), display(c.signal, ' dBm'), c.baseline,
                 label(c.to), display(c.gain, ' dB'), c.reason === 'would suggest' ?
                     el('strong', 'label success', c.reason) : c.reason])),
+        ...(active ? [el('h3', '', 'Transition requests'),
+            el('p', '', 'Submitted means the source AP sent the request. Whether the client moved shows under Recent outcomes.'),
+            table(['Age', 'Station', 'From', 'To', 'Result'],
+                (data.steers || []).slice().reverse().map(x => [display(x.age, 's'), x.mac, label(x.from),
+                    label(x.to), x.state]))] : []),
         el('h3', '', 'Recent outcomes'),
         el('p', '', 'Moves are observed associations. Their cause and end-to-end service recovery are unknown.'),
         table(['Age', 'Station', 'Observation', 'From', 'To'],
@@ -239,7 +282,7 @@ return view.extend({
                     const port = (item.port || 'Unset') + (item.inferred ? ' (inferred)' : '');
                     return [b, path(item, nodes), item.parent ? port + ' · ' + speed(link) : '—',
                         item.state + (item.age == null ? '' : ' · ' + item.age + 's ago'),
-                        item.sync ? 'r' + item.sync.revision + ' · ' + item.sync.state + ' · ' + item.sync.age + 's ago' : null,
+                        item.sync ? syncState(item.sync) : null,
                         alerts(item)];
                 })));
             const observed = nodes.filter(item => item.observed);

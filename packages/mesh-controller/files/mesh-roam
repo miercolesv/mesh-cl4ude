@@ -3,7 +3,11 @@
 // Shadow policy only. The live reader has no steering or configuration calls.
 const fs = require('fs');
 const run = '/var/run/meshmon/';
+const queue = '/var/run/mesh-sync/steer';
 let memory = {}, history = [], revision, lastTime;
+// Active mode needs meshsync.local.steering=active on the controller and on
+// each AP. Replays and samples never queue a request.
+let live = false, steering = 'shadow';
 function read(path) {
     try { return json(fs.readfile(path)); } catch (e) { return null; }
 }
@@ -38,6 +42,7 @@ function collect() {
     let now = clock(true)[0], nodes = {};
     let d = read('/etc/mesh-sync/desired.json');
     let c = require('uci').cursor();
+    steering = c.get('meshsync', 'local', 'steering') === 'active' ? 'active' : 'shadow';
     c.foreach('meshmon','node',function(cfg) {
         let id = cfg['.name'];
         if (!match(id, /^[a-zA-Z0-9][a-zA-Z0-9_]{0,31}$/) ||
@@ -59,6 +64,16 @@ function collect() {
             radios:ready ? s.roam.radios : [] };
     });
     return { now, nodes, revision:d?.revision };
+}
+
+// Hand one transition to the mesh-sync controller, which owns the SSH keys.
+// A queued request that has not been taken within three seconds is dropped.
+function request(now, mac, src, dst, from, to) {
+    let old;
+    try { old = json(fs.readfile(queue)); } catch (e) {}
+    if (old && now - old.at <= 3) return;
+    let body = sprintf('%J', { at:now, revision, mac, src, dst, from, to });
+    if (fs.writefile(queue + '.tmp', body) == length(body)) fs.rename(queue + '.tmp', queue);
 }
 
 function station(now, mac, r, c, radios) {
@@ -194,10 +209,12 @@ function station(now, mac, r, c, radios) {
         else {
             row.reason = 'would suggest';
             if (!m.pending && (m.suggested !== best.id || now - m.suggestAt >= 30)) {
-                event(now, mac, row.reason, m.node, best.node);
+                event(now, mac, live && steering === 'active' ? 'transition requested' : row.reason,
+                    m.node, best.node);
                 m.pending = { at:now, to:best.id, node:best.node };
                 m.suggested = best.id;
                 m.suggestAt = now;
+                if (live && steering === 'active') request(now, mac, r.bssid, best.id, m.node, best.node);
             }
         }
     }
@@ -285,7 +302,7 @@ function evaluate(frame) {
         }
     }
     if (frame.events || length(keys(dialogs))) correlate(frame, radios, counts);
-    return { seen:now, revision, clients, sources, excluded, history };
+    return { seen:now, revision, mode:steering, clients, sources, excluded, history };
 }
 
 if (ARGV[0] == 'replay') {
@@ -303,6 +320,7 @@ if (ARGV[0] == 'replay') {
     exit(2);
 } else {
     gc('start');
+    live = true;
     while (true) {
         let body = sprintf('%J', evaluate(collect()));
         if (fs.writefile(run + 'roam.tmp', body) == length(body))

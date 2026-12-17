@@ -1,6 +1,6 @@
 # Live monitoring on OpenWrt 25.12.6
 
-**Upgrading an existing mesh to 0.6.0?** Use the [controller-first instructions](DISCOVERY.md#upgrade-existing-nodes) for the new dependencies and startup order.
+**Upgrading an existing mesh to 0.7.0?** Use the [upgrade guide](UPGRADE.md). It lists the new dependency and the controller-first order.
 
 Run mesh-agent on every AP, including the Flint 2. Install mesh-controller and luci-app-mesh only on the Flint. Each configured node has its own procd worker. Local sampling runs directly. Remote workers use one persistent Dropbear SSH connection per AP. No extra TCP listener, Python runtime on the router or changes to usteer are needed.
 
@@ -9,7 +9,7 @@ Run mesh-agent on every AP, including the Flint 2. Install mesh-controller and l
 Only the Flint needs new packages. Keep all existing agents, SSH keys and UCI settings. Copy the two unsigned APKs from a trusted build to /tmp. On the Flint run
 
 ```sh
-apk add --allow-untrusted /tmp/mesh-controller-0.6.0-r1.apk /tmp/luci-app-mesh-0.6.0-r1.apk &&
+apk add --allow-untrusted /tmp/mesh-controller-0.7.0-r1.apk /tmp/luci-app-mesh-0.7.0-r1.apk &&
 /etc/init.d/meshmon restart &&
 /etc/init.d/rpcd restart
 ```
@@ -30,13 +30,13 @@ Build the [monitoring packages](../README.md#packages) from this checkout. Copy 
 On each remote AP run
 
 ```sh
-apk add --allow-untrusted /tmp/mesh-agent-0.6.0-r1.apk
+apk add --allow-untrusted /tmp/mesh-agent-0.7.0-r1.apk
 ```
 
 On the Flint run
 
 ```sh
-apk add --allow-untrusted /tmp/mesh-agent-0.6.0-r1.apk /tmp/mesh-controller-0.6.0-r1.apk /tmp/luci-app-mesh-0.6.0-r1.apk
+apk add --allow-untrusted /tmp/mesh-agent-0.7.0-r1.apk /tmp/mesh-controller-0.7.0-r1.apk /tmp/luci-app-mesh-0.7.0-r1.apk
 /etc/init.d/rpcd restart
 ```
 

@@ -27,6 +27,9 @@ function text(x, max, field) {
 function name(x, re) {
     check(type(x) == 'string' && match(x, re) && index(x, '\n') == -1, 'identifier');
 }
+function real(x, low, high, field) {
+    check((type(x) == 'int' || type(x) == 'double') && x >= low && x <= high, field);
+}
 function list(x, max) {
     check(type(x) == 'array' && length(x) <= max, 'array');
 }
@@ -37,13 +40,14 @@ function unique(seen, value) {
 
 function validate(e) {
     shape(e, 'v kind node_id boot_id seq age_ms data');
-    check((e.v === 1 || e.v === 2 || e.v === 3) && e.kind === 'snapshot', 'version or kind');
+    check((e.v === 1 || e.v === 2 || e.v === 3 || e.v === 4) && e.kind === 'snapshot', 'version or kind');
     name(e.node_id, /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$/);
     name(e.boot_id, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
     number(e.seq, 0, 9007199254740991, 'seq');
     number(e.age_ms, 0, 86400000, 'age_ms');
     let d = e.data;
-    shape(d, 'board release links bss warnings' + (e.v >= 2 ? ' roam' : '') + (e.v === 3 ? ' bridge' : ''));
+    shape(d, 'board release links bss warnings' + (e.v >= 2 ? ' roam' : '') + (e.v >= 3 ? ' bridge' : '') +
+        (e.v === 4 ? ' rf' : ''));
     text(d.board, 128, 'board');
     text(d.release, 64, 'release');
     list(d.warnings, 128);
@@ -91,7 +95,7 @@ function validate(e) {
                 optional(c[key], 0, 9007199254740991, key);
         }
     }
-    if (e.v === 3) {
+    if (e.v === 3 || (e.v === 4 && d.bridge !== null)) {
         shape(d.bridge, 'mac learned');
         name(d.bridge.mac, MAC);
         list(d.bridge.learned, 128);
@@ -102,7 +106,7 @@ function validate(e) {
             check(links[item.port], 'unknown bridge port');
         }
     }
-    if (e.v === 2 || (e.v === 3 && d.roam !== null)) {
+    if (e.v === 2 || (e.v >= 3 && d.roam !== null)) {
         let r = d.roam, radios = {}, stations = {};
         shape(r, 'available radios stations');
         check(type(r.available) == 'bool', 'usteer');
@@ -131,6 +135,39 @@ function validate(e) {
                 name(m.bssid, MAC);
                 number(m.age, 0, 15000, 'report age');
                 number(m.rcpi, 1, 219, 'rcpi');
+            }
+        }
+    }
+    if (e.v === 4) {
+        // Operator-run channel surveys. Units match the LuCI comparison.
+        list(d.rf, 4);
+        let seen = {};
+        for (let s in d.rf) {
+            shape(s, 'dev country age_s primary width channels neighbors');
+            name(s.dev, DEV);
+            check(devs[s.dev], 'unknown survey interface');
+            unique(seen, s.dev);
+            check(s.country == null || (type(s.country) == 'string' && match(s.country, /^([A-Z]{2}|00)$/)),
+                'country');
+            number(s.age_s, 0, 900, 'survey age');
+            number(s.primary, 2400, 7125, 'survey MHz');
+            check(index([20, 40, 80, 160], s.width) >= 0, 'survey width');
+            list(s.channels, 64);
+            for (let c in s.channels) {
+                shape(c, 'primary center width busy allowed dfs');
+                number(c.primary, 2400, 7125, 'channel');
+                number(c.center, 2400, 7125, 'centre');
+                check(c.width === s.width, 'channel width');
+                real(c.busy, 0, 100, 'busy');
+                check(type(c.allowed) == 'bool' && type(c.dfs) == 'bool', 'channel flags');
+            }
+            list(s.neighbors, 64);
+            for (let n in s.neighbors) {
+                shape(n, 'primary center width dbm');
+                number(n.primary, 2400, 7125, 'neighbour');
+                number(n.center, 2400, 7125, 'neighbour centre');
+                check(index([20, 40, 80, 160], n.width) >= 0, 'neighbour width');
+                number(n.dbm, -127, -1, 'neighbour signal');
             }
         }
     }
@@ -242,7 +279,7 @@ function publish(e, result) {
     if (length(history) > 30) shift(history);
     let path = '/var/run/meshmon/' + id + '.json';
     let body = sprintf('%J', { seen:clock(true)[0], board:e.data.board,
-        release:e.data.release, bridge:e.data.bridge, clients, history, radios, weak, roam:roaming(e, result),
+        release:e.data.release, bridge:e.data.bridge, rf:e.data.rf ?? null, clients, history, radios, weak, roam:roaming(e, result),
         warnings:result.warnings, links:result.links });
     check(fs.writefile(path + '.tmp', body) == length(body) &&
         fs.rename(path + '.tmp', path), 'cache write');

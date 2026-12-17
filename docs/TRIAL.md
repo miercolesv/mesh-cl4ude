@@ -1,6 +1,8 @@
 # 0.5.0 · One-client roaming trial and radio advice
 
-**Upgrading an existing mesh to 0.6.0?** Use the [controller-first instructions](DISCOVERY.md#upgrade-existing-nodes) for the new dependencies and startup order.
+**For continuous controller-driven steering see [STEERING.md](STEERING.md).** The trial below remains the way to test one exact client and pair by hand.
+
+**Upgrading an existing mesh to 0.7.0?** Use the [upgrade guide](UPGRADE.md). It lists the new dependency and the controller-first order.
 
 **Installation keeps shadow mode and existing steering settings.** The active path is an operator-run experiment for an isolated pair. No scheduled task or dashboard control starts it. Get a baseline with [the existing walk test](HANDOUT.md) and keep usteer enabled on the home network. Never run the voluntary trial while another service controls the test radios.
 
@@ -14,14 +16,14 @@ Use wired administration. Check that mesh-sync status is verified and no profile
 $Flint = "192.168.1.1"
 $Hall = "192.168.1.2"
 $Floor1 = "192.168.1.3"
-scp -O mesh-sync-0.6.0-r1.apk luci-app-mesh-0.6.0-r1.apk "root@${Flint}:/tmp/"
+scp -O mesh-sync-0.7.0-r1.apk luci-app-mesh-0.7.0-r1.apk "root@${Flint}:/tmp/"
 if ($LASTEXITCODE) { throw "Copy failed" }
-ssh "root@$Flint" "apk add --allow-untrusted /tmp/mesh-sync-0.6.0-r1.apk /tmp/luci-app-mesh-0.6.0-r1.apk && /etc/init.d/meshsync restart && /etc/init.d/rpcd restart"
+ssh "root@$Flint" "apk add --allow-untrusted /tmp/mesh-sync-0.7.0-r1.apk /tmp/luci-app-mesh-0.7.0-r1.apk && /etc/init.d/meshsync restart && /etc/init.d/rpcd restart"
 if ($LASTEXITCODE) { throw "Controller upgrade failed" }
 foreach ($AP in @($Hall,$Floor1)) {
-    scp -O mesh-sync-0.6.0-r1.apk "root@${AP}:/tmp/"
+    scp -O mesh-sync-0.7.0-r1.apk "root@${AP}:/tmp/"
     if ($LASTEXITCODE) { throw "Copy failed" }
-    ssh "root@$AP" "apk add --allow-untrusted /tmp/mesh-sync-0.6.0-r1.apk && /etc/init.d/meshsync restart"
+    ssh "root@$AP" "apk add --allow-untrusted /tmp/mesh-sync-0.7.0-r1.apk && /etc/init.d/meshsync restart"
     if ($LASTEXITCODE) { throw "AP upgrade failed" }
 }
 ```
@@ -82,6 +84,8 @@ The source must report an authorized 802.11v-capable station and have bss_transi
 5. Under **Status → Mesh topology → Roaming**, check the last operator trial. Target-authorized requires authorization at the target and absence from the source within the polling window. Still-on-source, unclear or incomplete observations do not prove refusal. The client can decline the suggestion. The controller polls both APs for up to ten seconds subject to SSH latency. It does not claim an exact BTM response from association state. Check traffic, DHCP and continued connectivity separately. Cancel outstanding approvals on both APs and restore any steering service you paused for the isolated test. Verify its prior state before leaving the bench.
 
 ## Radio advice
+
+From 0.7.0, `mesh-radio survey` on the AP produces this survey from real measurements and streams it to LuCI. See [RADIO.md](RADIO.md). The format below still applies to uploaded files.
 
 **Status → Mesh topology → Radio advice** shows live primary frequencies, shared frequencies and utilization. The optional JSON comparison runs entirely in the browser. The controller cannot change channels from this page. No scans, regulatory lookups or power changes run automatically.
 

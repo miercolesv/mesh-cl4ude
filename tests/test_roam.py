@@ -46,6 +46,27 @@ class Roam(unittest.TestCase):
         self.assertEqual(rows[4]['history'][-1]['kind'], 'returned within 60s')
         self.assertEqual(rows[-1]['clients'][0]['reason'], 'move cooldown')
 
+    def test_active_queues_one_request(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            queue = Path(tmp) / 'steer'
+            script = Path(tmp) / 'roam'
+            script.write_text(SCRIPT.read_text().replace("let live = false, steering = 'shadow';",
+                                                         "let live = true, steering = 'active';")
+                              .replace('/var/run/mesh-sync/steer', str(queue)))
+            cmd = [os.getenv('UCODE', 'ucode')]
+            if os.getenv('UCLIB'):
+                cmd += ['-L', os.environ['UCLIB'] + '/*.so']
+            frames = [frame(i) for i in range(3)]
+            r = subprocess.run(cmd + [script, 'replay'], input=''.join(json.dumps(f) + '\n' for f in frames),
+                               text=True, capture_output=True, timeout=5)
+            rows = list(map(json.loads, r.stdout.splitlines()))
+            self.assertEqual(rows[-1]['mode'], 'active')
+            self.assertEqual(rows[-1]['history'][-1]['kind'], 'transition requested')
+            expected = {'at': 110, 'revision': 1, 'mac': MAC, 'src': A, 'dst': B, 'from': 'flint', 'to': 'hall'}
+            self.assertEqual(json.loads(queue.read_text()), expected)
+        # Shadow replay never writes the queue.
+        self.assertEqual(replay(*frames)[-1]['mode'], 'shadow')
+
     def test_holds(self):
         for kwargs, expected in [
                 (dict(signal=-65), 'stable'), (dict(gain=5), 'gain below 6 dB'),
@@ -187,6 +208,7 @@ class Roam(unittest.TestCase):
                               .replace('/etc/mesh-sync/', tmp+'/')
                               .replace('clock(true)[0]', '100'))
             (d / 'uci.uc').write_text("""return {cursor:()=>({
+                get:()=>null,
                 foreach:function(file, kind, cb) {
                     cb({'.name':'flint',host:'local'});
                     cb({'.name':'hall',host:'hall.lan',sync:'1',port:'wan',parent:'flint'});

@@ -8,6 +8,14 @@ const cfg = uci.cursor().get_all('meshsync', 'local');
 const boot = trim(fs.readfile('/proc/sys/kernel/random/boot_id') || '');
 const idRE = /^[a-zA-Z0-9][a-zA-Z0-9_]{0,31}$/;
 const fields = ['ssid', 'encryption', 'key'];
+// Optional fast-roaming options shared through the profile. A key that is
+// absent from the profile stays under each AP's own control.
+const ROAM = {
+    ieee80211r:/^[01]$/, mobility_domain:/^[0-9a-f]{4}$/, ft_over_ds:/^[01]$/,
+    ft_psk_generate_local:/^[01]$/, ieee80211k:/^[01]$/, bss_transition:/^[01]$/
+};
+const roamKeys = ['ieee80211r', 'mobility_domain', 'ft_over_ds', 'ft_psk_generate_local',
+    'ieee80211k', 'bss_transition'];
 let reason = 'internal-error', lock;
 function ensure(ok, why) {
     if (!ok) { reason = why; die(why); }
@@ -33,18 +41,36 @@ function acquire(name) {
 function valid(s, re) {
     return type(s) == 'string' && !match(s, /[\r\n]/) && match(s, re);
 }
-function profile(p) {
+// Wire and draft profiles may carry roaming keys. Profiles read from a UCI
+// section never do, so initializing cannot spread one AP's options silently.
+function profile(p, roaming) {
     ensure(type(p?.ssid) == 'string' && length(p.ssid) >= 1 && length(p.ssid) <= 32 &&
         !match(p.ssid, /[[:cntrl:]]/) && index(p.ssid, chr(0)) < 0, 'invalid-ssid');
     ensure(p.encryption === 'psk2' || p.encryption === 'psk2+ccmp' ||
         p.encryption === 'sae' ||
         p.encryption === 'sae-mixed', 'unsupported-security');
     ensure(valid(p.key, /^[ -~]{8,63}$/) && index(p.key, chr(0)) < 0, 'invalid-passphrase');
-    return { ssid:p.ssid, encryption:p.encryption, key:p.key };
+    let out = { ssid:p.ssid, encryption:p.encryption, key:p.key };
+    if (roaming)
+        for (let k in roamKeys)
+            if (p[k] != null) {
+                ensure(valid(p[k], ROAM[k]), 'invalid-roaming');
+                out[k] = p[k];
+            }
+    ensure(out.ieee80211r !== '1' || out.mobility_domain, 'mobility-domain-required');
+    return out;
 }
-function equal(a, b) {
-    for (let k in fields) if (a[k] !== b[k]) return false;
+function managed(p) { return filter(keys(p), k => index(fields, k) >= 0 || ROAM[k]); }
+function roams(p) { return length(managed(p)) > length(fields); }
+// Compare only the keys the profile manages. Unset UCI options read as null.
+function equal(s, p) {
+    for (let k in managed(p)) if ((s[k] ?? null) !== (p[k] ?? null)) return false;
     return true;
+}
+function snapshot(s, p) {
+    let out = {};
+    for (let k in managed(p)) out[k] = s[k] ?? null;
+    return out;
 }
 function iface(c, name) {
     ensure(valid(name, /^[a-zA-Z0-9_]+$/), 'invalid-section');
@@ -64,7 +90,8 @@ function inspect(p) {
     for (let name in cfg.target) {
         let s = iface(c, name);
         ensure(!exists(old, name), 'duplicate-target');
-        old[name] = profile(s);
+        profile(s, false);
+        old[name] = snapshot(s, p);
         if (!equal(old[name], p)) push(changed, name);
     }
     return { old, changed };
@@ -79,8 +106,11 @@ function stage(values, before) {
     let c = uci.cursor(dir, dir + '/delta', dir + '/empty');
     for (let name, p in values) {
         let s = iface(c, name);
-        for (let k in fields)
-            if (s[k] !== p[k]) ensure(c.set('wireless', name, k, p[k]), 'stage-failed');
+        for (let k in managed(p)) {
+            if (p[k] == null) {
+                if (s[k] != null) ensure(c.delete('wireless', name, k), 'stage-failed');
+            } else if (s[k] !== p[k]) ensure(c.set('wireless', name, k, p[k]), 'stage-failed');
+        }
     }
     ensure(c.commit('wireless'), 'stage-failed');
     let check = uci.cursor(dir, dir + '/delta', dir + '/empty');
@@ -92,23 +122,36 @@ function stage(values, before) {
 function reload() {
     ensure(system('/bin/ubus call network reload >/dev/null', 10000) == 0, 'reload-failed');
 }
-function active(p) {
-    let bus = require('ubus').connect();
-    let radios = bus.call('network.wireless', 'status', {});
+// Explain each managed section that is not serving the requested SSID.
+// Reasons are fixed tokens and never contain SSIDs or credentials.
+function missing(p) {
+    let bus = require('ubus').connect(), out = [];
+    let radios = bus.call('network.wireless', 'status', {}) || {};
     for (let name in cfg.target) {
-        let found = false;
+        let why = 'not-configured';
         for (let dev, r in radios) {
-            if (!r.up || r.pending) continue;
-            for (let net in (r.interfaces || [])) {
-                if (net.section !== name || !net.ifname) continue;
-                let b = bus.call('hostapd.' + net.ifname, 'get_status', {});
-                if (b?.status == 'ENABLED' && b.bssid && b.ssid === p.ssid) found = true;
+            for (let net in (r?.interfaces || [])) {
+                if (net.section !== name || why === null) continue;
+                if (r.disabled) why = 'radio-disabled';
+                else if (!r.up) why = 'radio-down';
+                else if (r.pending) why = 'radio-pending';
+                else if (!net.ifname) why = 'no-interface';
+                else {
+                    let b = bus.call('hostapd.' + net.ifname, 'get_status', {});
+                    if (type(b?.status) != 'string') why = 'no-hostapd';
+                    else if (b.status !== 'ENABLED')
+                        why = substr('hostapd-' + lc(replace(b.status, /[^A-Za-z0-9]+/g, '-')), 0, 32);
+                    else if (!b.bssid) why = 'no-bssid';
+                    else if (b.ssid !== p.ssid) why = 'ssid-mismatch';
+                    else why = null;
+                }
             }
         }
-        if (!found) return false;
+        if (why !== null) push(out, { section:name, why });
     }
-    return true;
+    return out;
 }
+function active(p) { return !length(missing(p)); }
 const stateFile = root + 'agent.json';
 function restore(s) {
     let t = s.pending, current = fs.readfile(wireless);
@@ -229,6 +272,114 @@ function trialAgent(q, s) {
     return { state:'submitted', token };
 }
 
+// Active steering on this AP. Requires the local opt-in
+// meshsync.local.steering=active, a verified revision, no other steering
+// daemon, and 802.11k/v on the managed interfaces. One voluntary BSS
+// transition request per station at a time, never a kick.
+function managedBss(bus, profile, wanted) {
+    let c = uci.cursor(), out = null, attached = [];
+    let radios = bus.call('network.wireless', 'status', {}) || {};
+    for (let dev, r in radios) {
+        if (!r?.up || r.pending) continue;
+        for (let net in (r.interfaces || [])) {
+            if (index(cfg.target, net.section) < 0 || !net.ifname) continue;
+            let obj = 'hostapd.' + net.ifname, b = bus.call(obj, 'get_status', {});
+            if (b?.status != 'ENABLED' || b.ssid !== profile.ssid) continue;
+            push(attached, { obj, bssid:lc(b.bssid), channel:b.channel, freq:b.freq });
+            if (lc(b.bssid) !== wanted) continue;
+            ensure(!out && b.channel > 0, 'ambiguous-radio');
+            let section = iface(c, net.section);
+            ensure(section.hidden != '1', 'excluded-interface');
+            out = { obj, section, channel:b.channel, freq:b.freq };
+        }
+    }
+    ensure(out, 'radio-not-found');
+    out.all = attached;
+    return out;
+}
+function steerAgent(q, s) {
+    ensure(cfg.steering === 'active', 'steering-not-enabled');
+    ensure(s.revision === q.revision && s.epoch === q.epoch && !s.pending && !s.failed, 'unverified-revision');
+    ensure(address(q.mac) && address(q.src) && address(q.dst) && q.src !== q.dst, 'invalid-addresses');
+    let bus = require('ubus').connect();
+    ensure(bus, 'no-ubus');
+    exclusive(bus);
+    if (q.phase === 'prepare') {
+        let r = managedBss(bus, s.profile, q.dst);
+        ensure(r.section.ieee80211k == '1' || r.section.rrm_neighbor_report == '1', 'neighbor-report-unavailable');
+        let list = bus.call(r.obj, 'get_clients', {});
+        ensure(type(list?.clients) == 'object', 'client-state-unknown');
+        ensure(!list.clients[q.mac]?.assoc, 'already-associated');
+        let v = bus.call(r.obj, 'rrm_nr_get_own', {})?.value;
+        ensure(v && lc(v[0]) === q.dst && v[1] === s.profile.ssid && reportOK(v[2], q.dst, r.channel),
+            'bad-neighbor-report');
+        return { state:'prepared', report:v[2], channel:r.channel, band:r.freq < 3000 ? 2 : 5 };
+    }
+    ensure(q.phase === 'send' && type(q.channel) == 'int' && reportOK(q.report, q.dst, q.channel), 'invalid-steer');
+    let r = managedBss(bus, s.profile, q.src);
+    ensure((r.freq < 3000 ? 2 : 5) === q.band, 'band-mismatch');
+    ensure(r.section.bss_transition == '1', 'btm-disabled');
+    let list = bus.call(r.obj, 'get_clients', {});
+    let sta = list?.clients?.[q.mac];
+    ensure(sta?.assoc && sta.authorized, 'not-associated');
+    ensure(sta.extended_capabilities?.[2] & 8, 'btm-unavailable');
+    // Defence in depth behind the controller policy: 30 s per station, 5 s per AP.
+    let key = run + 'steer-' + replace(q.mac, /:/g, ''), last = read(key), ap = read(run + 'steer-last');
+    ensure(!last || last.boot !== boot || now() - last.at >= 30, 'station-cooldown');
+    ensure(!ap || ap.boot !== boot || now() - ap.at >= 5, 'ap-rate-limit');
+    let token = 1 + (now() + hex(substr(replace(q.mac, /:/g, ''), 10))) % 255;
+    save(key, { boot, at:now() });
+    save(run + 'steer-last', { boot, at:now() });
+    bus.call(r.obj, 'bss_transition_request', { addr:q.mac, dialog_token:token,
+        neighbors:[q.report], disassociation_imminent:false, disassociation_timer:0,
+        abridged:false, validity_period:50, mbo_reason:0, cell_pref:0, reassoc_delay:0 });
+    ensure(!bus.error(), 'request-error');
+    return { state:'submitted', token };
+}
+// 802.11k neighbour lists for active mode. 'own' returns this AP's managed
+// BSS reports; 'set' installs the other APs' reports in hostapd and leaves a
+// hint of the operating classes in use for the agent's beacon requests.
+function neighborAgent(q, s) {
+    ensure(cfg.steering === 'active', 'steering-not-enabled');
+    ensure(s.revision === q.revision && s.epoch === q.epoch && !s.pending, 'unverified-revision');
+    let bus = require('ubus').connect(), mine = [];
+    ensure(bus, 'no-ubus');
+    let radios = bus.call('network.wireless', 'status', {}) || {};
+    for (let dev, r in radios) {
+        if (!r?.up || r.pending) continue;
+        for (let net in (r.interfaces || [])) {
+            if (index(cfg.target, net.section) < 0 || !net.ifname) continue;
+            let obj = 'hostapd.' + net.ifname, b = bus.call(obj, 'get_status', {});
+            if (b?.status != 'ENABLED' || b.ssid !== s.profile.ssid) continue;
+            let v = bus.call(obj, 'rrm_nr_get_own', {})?.value;
+            if (v && reportOK(v[2], lc(b.bssid), b.channel))
+                push(mine, { obj, bssid:lc(b.bssid), report:v[2], freq:b.freq, channel:b.channel });
+        }
+    }
+    if (q.phase === 'own') {
+        let out = [];
+        for (let m in mine) push(out, { bssid:m.bssid, report:m.report, freq:m.freq });
+        return { state:'listed', reports:out };
+    }
+    ensure(q.phase === 'set' && type(q.reports) == 'array' && length(q.reports) <= 32, 'invalid-neighbors');
+    let list = [], classes = [];
+    for (let n in q.reports) {
+        ensure(address(n?.bssid) && type(n.freq) == 'int' && reportOK(n.report, n.bssid,
+            hex(substr(n.report, 22, 2))), 'invalid-neighbors');
+        push(list, [n.bssid, s.profile.ssid, n.report]);
+        let k = n.freq < 3000 ? 81 : n.freq < 5250 ? 115 : n.freq < 5350 ? 118 : n.freq < 5730 ? 121 : 124;
+        if (n.freq >= 5000 && index(classes, k) < 0) push(classes, k);
+    }
+    let set = 0;
+    for (let m in mine) {
+        let others = filter(list, x => x[0] !== m.bssid);
+        bus.call(m.obj, 'rrm_nr_set', { list:others });
+        if (!bus.error()) set++;
+    }
+    save(run + 'neighbors.json', { at:now(), classes });
+    return { state:'neighbors-set', interfaces:set, neighbors:length(list) };
+}
+
 function agent(q) {
     acquire('agent');
     if (cmd == 'abort') fs.unlink(run + 'guard');
@@ -239,22 +390,25 @@ function agent(q) {
         if (cmd == 'guard') save(run + 'guard', { boot, at:now() });
         return { state:'idle' };
     }
-    ensure(q?.v === 1 && q.node === cfg.id && valid(q.epoch, /^[0-9a-f-]{36}$/) &&
+    ensure((q?.v === 1 || q?.v === 2) && q.node === cfg.id && valid(q.epoch, /^[0-9a-f-]{36}$/) &&
         type(q.revision) == 'int' && q.revision > 0, 'invalid-request');
     ensure(!s.epoch || s.epoch === q.epoch, 'epoch-conflict');
     ensure(q.revision >= s.revision && q.revision >= (s.failed || 0), 'older-revision');
     if (q.op === 'trial') return trialAgent(q, s);
+    if (q.op === 'steer') return steerAgent(q, s);
+    if (q.op === 'neighbors') return neighborAgent(q, s);
     if (q.op == 'confirm') {
         let t = s.pending;
         ensure(t && t.token === q.token && t.revision === q.revision, 'invalid-confirm');
-        if (!active(t.profile)) return { state:'starting' };
+        let gaps = missing(t.profile);
+        if (length(gaps)) return { state:'starting', missing:gaps };
         ensure(now() < t.until && fs.readfile(wireless) === t.after, 'confirmation-expired');
         save(stateFile, { epoch:q.epoch, revision:t.revision, profile:t.profile });
         return { state:'verified' };
     }
     ensure(!s.pending, 'pending');
-    let p = profile(q.profile);
-    ensure(q.revision != s.revision || equal(s.profile, p), 'revision-conflict');
+    let p = profile(q.profile, true);
+    ensure(q.revision != s.revision || encode(profile(s.profile, true)) === encode(p), 'revision-conflict');
     let original = fs.readfile(wireless);
     let plan = inspect(p);
     if (q.op == 'preview') {
@@ -265,7 +419,9 @@ function agent(q) {
     ensure(q.op == 'apply', 'invalid-operation');
     ensure(q.revision !== s.failed, 'rolled-back');
     if (!length(plan.changed)) {
-        ensure(active(p), 'inactive');
+        // Nothing was written, so a down radio is not caused by this revision.
+        let gaps = missing(p);
+        if (length(gaps)) return { state:'inactive', missing:gaps };
         if (q.revision != s.revision)
             save(stateFile, { epoch:q.epoch, revision:q.revision, profile:p });
         return { state:'verified' };
@@ -326,11 +482,32 @@ function request(peer, msg) {
     } catch (e) {}
     return { state:'invalid-reply' };
 }
+// Keep only bounded, well-formed reasons from a receiver reply.
+function gaps(result) {
+    let out = [];
+    for (let m in (type(result.missing) == 'array' ? slice(result.missing, 0, 16) : []))
+        if (valid(m?.section, /^[a-zA-Z0-9_]{1,64}$/) && valid(m.why, /^[a-z0-9-]{1,32}$/))
+            push(out, { section:m.section, why:m.why });
+    return length(out) ? out : null;
+}
+function describe(item) {
+    let m = item?.missing;
+    return type(m) == 'array' && length(m) ?
+        ' ' + join(',', map(m, x => x.section + ':' + x.why)) : '';
+}
+// Roaming keys travel as v2 so a 0.6 receiver refuses them visibly instead
+// of verifying a profile it cannot apply.
+function wire(p) { return roams(p) ? 2 : 1; }
 function record(peer, revision, result) {
     let status = { revision, state:result.state, at:now() };
+    let detail = gaps(result);
+    if (detail) status.missing = detail;
     save(run + peer.id + '.json', status);
-    if (cmd != 'reconcile') print(peer.id + ' ' + result.state + '\n');
+    if (cmd != 'reconcile') print(peer.id + ' ' + result.state + describe(status) + '\n');
 }
+// Offline peers and peers whose matching configuration is merely not serving
+// yet do not block the others. Nothing was written to an inactive peer.
+function soft(state) { return state == 'offline' || state == 'inactive'; }
 function rollout(d, list) {
     let stop = false, complete = true;
     for (let peer in list) {
@@ -338,11 +515,11 @@ function rollout(d, list) {
             record(peer, d.revision, { state:'queued' });
             continue;
         }
-        let msg = { v:1, epoch:d.epoch, revision:d.revision, op:'apply', profile:d.profile };
+        let msg = { v:wire(d.profile), epoch:d.epoch, revision:d.revision, op:'apply', profile:d.profile };
         let res = request(peer, msg);
         if (res.state == 'applied' && valid(res.token, /^[0-9a-f-]{36}$/)) {
             record(peer, d.revision, res);
-            let ack = { v:1, epoch:d.epoch, revision:d.revision, op:'confirm', token:res.token };
+            let ack = { v:wire(d.profile), epoch:d.epoch, revision:d.revision, op:'confirm', token:res.token };
             for (let i = 0; i < 12; i++) {
                 sleep(4000);
                 res = request(peer, ack);
@@ -357,10 +534,54 @@ function rollout(d, list) {
         }
         if (res.state != 'verified') {
             complete = false;
-            if ((peer.id === cfg.canary && d.passed !== peer.id) || res.state != 'offline') stop = true;
+            if ((peer.id === cfg.canary && d.passed !== peer.id) || !soft(res.state)) stop = true;
         }
     }
     return { state:complete ? 'verified' : 'incomplete', revision:d.revision };
+}
+// Presets for the shared fast-roaming options. 'on' enables 802.11r with a
+// common mobility domain, 802.11k neighbour and beacon reports and 802.11v
+// BSS transition on every managed interface; 'off' disables them everywhere;
+// 'unmanaged' returns each option to the APs. 'set' edits single keys.
+function roamingDraft(p, mode, args) {
+    let out = profile(p, true);
+    if (mode == 'set') {
+        ensure(length(args), 'invalid-roaming');
+        for (let a in args) {
+            let m = match(a, /^([a-z0-9_]+)=(.*)$/);
+            ensure(m && ROAM[m[1]], 'invalid-roaming');
+            if (m[2] === '') delete out[m[1]];
+            else out[m[1]] = lc(m[2]);
+        }
+        return profile(out, true);
+    }
+    for (let k in roamKeys) delete out[k];
+    if (mode == 'unmanaged') return out;
+    ensure(mode == 'on' || mode == 'off', 'invalid-roaming');
+    if (mode == 'off') {
+        out.ieee80211r = '0';
+        out.ieee80211k = '0';
+        out.bss_transition = '0';
+        return profile(out, true);
+    }
+    let md = args[0] ?? p.mobility_domain ?? substr(require('digest').md5(p.ssid), 0, 4);
+    ensure(length(args) <= 1 && valid(lc(md), ROAM.mobility_domain), 'invalid-roaming');
+    out.ieee80211r = '1';
+    out.mobility_domain = lc(md);
+    out.ft_over_ds = '0';
+    out.ft_psk_generate_local = '1';
+    out.ieee80211k = '1';
+    out.bss_transition = '1';
+    return profile(out, true);
+}
+
+// Rollback restores credentials. Roaming options carry over unless the
+// previous profile managed them itself, so a rollback never leaves FT
+// half-configured across the APs.
+function previous(d) {
+    let p = { ...d.previous };
+    if (!roams(p)) for (let k in roamKeys) if (d.profile[k] != null) p[k] = d.profile[k];
+    return profile(p, true);
 }
 // History contains public profile metadata only. Retain one private rollback profile.
 function advance(d, next, action) {
@@ -369,7 +590,7 @@ function advance(d, next, action) {
         push(history, { revision:d.revision, ssid:d.profile.ssid,
             encryption:d.profile.encryption, action:'baseline' });
     push(history, { revision:d.revision + 1, ssid:next.ssid,
-        encryption:next.encryption, action, timestamp:time() });
+        encryption:next.encryption, roaming:next.ieee80211r ?? null, action, timestamp:time() });
     if (length(history) > 20) shift(history);
     let updated = { epoch:d.epoch, revision:d.revision + 1,
         previous:d.profile, profile:next, history };
@@ -380,7 +601,7 @@ function advance(d, next, action) {
 }
 
 function checkPeer(peer, d, p) {
-    let r = request(peer, { v:1, op:'preview', epoch:d.epoch,
+    let r = request(peer, { v:wire(p), op:'preview', epoch:d.epoch,
         revision:d.revision + 1, profile:p });
     for (let k in ['targets','changed']) {
         if (r[k] == null) r[k] = [];
@@ -427,7 +648,7 @@ function web(d, list) {
     }
     if (a == 'rollback') {
         ensure(d.previous, 'no-previous-profile');
-        d = advance(d, d.previous, 'rollback');
+        d = advance(d, previous(d), 'rollback');
         save(draft, d.profile);
         return rollout(d, list);
     }
@@ -447,8 +668,15 @@ function web(d, list) {
             push(checks, { id:peer.id, state:r.state, targets:r.targets, changed:[] });
         } else {
             ensure(type(data.key) == 'string', 'invalid-passphrase');
-            p = profile({ ssid:data.ssid, encryption:data.encryption,
-                key:data.key === '' ? d.profile.key : data.key });
+            let base = { ssid:data.ssid, encryption:data.encryption,
+                key:data.key === '' ? d.profile.key : data.key };
+            for (let k in roamKeys) if (d.profile[k] != null) base[k] = d.profile[k];
+            if (data.roaming != null) {
+                ensure(index(['on','off','unmanaged'], data.roaming) >= 0, 'invalid-roaming');
+                let md = data.mobility_domain;
+                base = roamingDraft(base, data.roaming, md == null || md === '' ? [] : [md]);
+            }
+            p = profile(base, true);
             for (let item in list) {
                 let r = checkPeer(item, d, p);
                 push(checks, r);
@@ -459,7 +687,9 @@ function web(d, list) {
         }
         let token = uuid();
         save(file, { token, until:now()+300, revision:d.revision, list, peer, profile:p, checks });
-        return { state:'review', token, checks, key_changed:p.key !== d.profile.key };
+        let roamChanged = false;
+        for (let k in roamKeys) if ((p[k] ?? null) !== (d.profile[k] ?? null)) roamChanged = true;
+        return { state:'review', token, checks, key_changed:p.key !== d.profile.key, roaming_changed:roamChanged };
     }
     let review = read(file);
     ensure(review && review.token === data.token && now() < review.until &&
@@ -490,6 +720,59 @@ function web(d, list) {
     d = advance(d, review.profile, 'publish');
     save(draft, d.profile);
     return rollout(d, list);
+}
+
+// Active steering requests queued by mesh-roam. Each request is used once,
+// must be fresh and must match the published revision. Results are kept in
+// RAM for the dashboard; association changes are observed by mesh-roam.
+function steerController(d, list) {
+    let q = read(run + 'steer');
+    fs.unlink(run + 'steer');
+    if (!q) return { state:'idle' };
+    ensure(cfg.steering === 'active', 'steering-not-enabled');
+    ensure(q.revision === d.revision && type(q.at) == 'int' && now() - q.at <= 3, 'stale-request');
+    let byId = {}, c = uci.cursor();
+    for (let peer in list) byId[peer.id] = peer;
+    let from = byId[q.from], to = byId[q.to];
+    ensure(from && to && from.id !== to.id, 'unknown-pair');
+    for (let n in [from, to]) ensure(c.get('meshmon', n.id, 'roam_disabled') != '1', 'maintenance');
+    let base = { v:1, epoch:d.epoch, revision:d.revision, op:'steer', mac:q.mac, src:q.src, dst:q.dst };
+    let result = { at:now(), mac:q.mac, from:from.id, to:to.id, revision:d.revision };
+    let t = request(to, { ...base, phase:'prepare' });
+    if (t.state !== 'prepared' || type(t.report) != 'string' || type(t.channel) != 'int')
+        result.state = 'target-' + t.state;
+    else {
+        let r = request(from, { ...base, phase:'send', report:t.report, channel:t.channel, band:t.band });
+        result.state = r.state === 'submitted' ? 'submitted' : 'source-' + r.state;
+        if (type(r.token) == 'int') result.token = r.token;
+    }
+    let log = read(run + 'steer-log') || { items:[] };
+    push(log.items, result);
+    if (length(log.items) > 32) shift(log.items);
+    save(run + 'steer-log', log);
+    return result;
+}
+// Keep every managed AP's 802.11k neighbour list in step with the others.
+function distribute(d, list) {
+    if (cfg.steering !== 'active') return;
+    let all = [], reached = [];
+    for (let peer in list) {
+        // Only peers that verified this revision; offline ones would only add timeouts.
+        let st = read(run + peer.id + '.json');
+        if (st?.revision !== d.revision || st.state !== 'verified') continue;
+        let r = request(peer, { v:1, epoch:d.epoch, revision:d.revision, op:'neighbors', phase:'own' });
+        if (r.state !== 'listed' || type(r.reports) != 'array') continue;
+        push(reached, peer);
+        for (let n in slice(r.reports, 0, 8))
+            if (valid(n?.bssid, /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/) && valid(n.report, /^[0-9a-fA-F]{26,510}$/) &&
+                type(n.freq) == 'int' && length(all) < 24)
+                push(all, { bssid:n.bssid, report:n.report, freq:n.freq });
+    }
+    let digest = encode(all), sent = read(run + 'neighbors-sent');
+    if (sent?.digest === digest && now() - sent.at < 120) return;
+    for (let peer in reached)
+        request(peer, { v:1, epoch:d.epoch, revision:d.revision, op:'neighbors', phase:'set', reports:all });
+    save(run + 'neighbors-sent', { digest, at:now() });
 }
 
 function trialController(d, list) {
@@ -556,11 +839,11 @@ function controller() {
     let d = read(desired);
     if (cmd == 'save-draft') {
         ensure(d, 'initialize-first');
-        let p = profile(read(draft));
+        let p = profile(read(draft), true);
         let input = split(fs.stdin.read(4096), '\n');
         for (let i = 0; i < length(fields); i++)
             if (length(input[i] || '')) p[fields[i]] = input[i];
-        save(draft, profile(p));
+        save(draft, profile(p, true));
         fs.unlink(run + 'preview');
         return { state:'draft-saved' };
     }
@@ -578,22 +861,37 @@ function controller() {
     ensure(d, 'initialize-first');
     let list = peers();
     if (cmd === 'trial-check' || cmd === 'trial-run') return trialController(d, list);
+    if (cmd === 'steer') return steerController(d, list);
     if (job) return web(d, list);
     if (cmd == 'status') {
         for (let peer in list) {
             let item = read(run + peer.id + '.json');
-            print(peer.id + ' ' + (item?.revision === d.revision ? item.state : 'queued') + '\n');
+            let current = item?.revision === d.revision;
+            print(peer.id + ' ' + (current ? item.state + describe(item) : 'queued') + '\n');
         }
         return { state:'desired', revision:d.revision };
     }
+    if (cmd == 'roaming') {
+        let p = profile(read(draft), true);
+        if (length(ARGV) == 1) {
+            let shown = {};
+            for (let k in roamKeys) shown[k] = p[k] ?? null;
+            print(encode(shown) + '\n');
+            return { state:roams(p) ? 'managed' : 'unmanaged' };
+        }
+        p = roamingDraft(p, ARGV[1], slice(ARGV, 2));
+        save(draft, p);
+        fs.unlink(run + 'preview');
+        return { state:'draft-saved', roaming:roams(p) ? (p.ieee80211r ?? 'partial') : 'unmanaged' };
+    }
     if (cmd == 'preview' || cmd == 'publish') {
-        let p = profile(read(draft));
+        let p = profile(read(draft), true);
         let proposal = { revision:d.revision + 1, profile:p, peers:list };
         if (cmd == 'preview') {
             fs.unlink(run + 'preview');
             print(encode({ ssid:p.ssid, encryption:p.encryption, key_changed:p.key !== d.profile.key }) + '\n');
             for (let peer in list) {
-                let r = request(peer, { v:1, op:'preview', epoch:d.epoch,
+                let r = request(peer, { v:wire(p), op:'preview', epoch:d.epoch,
                     revision:proposal.revision, profile:p });
                 print(peer.id + ' ' + r.state + ' targets=' + encode(r.targets || []) + ' change=' + encode(r.changed || []) + '\n');
                 ensure(r.state == 'ready' || (r.state == 'offline' &&
@@ -606,11 +904,13 @@ function controller() {
         d = advance(d, p, 'publish');
     } else if (cmd == 'rollback') {
         ensure(d.previous, 'no-previous-profile');
-        d = advance(d, d.previous, 'rollback');
+        d = advance(d, previous(d), 'rollback');
         save(draft, d.profile);
         fs.unlink(run + 'preview');
     } else ensure(cmd == 'reconcile', 'invalid-command');
-    return rollout(d, list);
+    let result = rollout(d, list);
+    if (cmd == 'reconcile') distribute(d, list);
+    return result;
 }
 
 try {
@@ -631,8 +931,11 @@ try {
     }
     if (cmd == 'list') {
         uci.cursor().foreach('wireless', 'wifi-iface', function(s) {
-            if (s.mode == 'ap') print(encode({ section:s['.name'], anonymous:s['.anonymous'],
-                device:s.device, ssid:s.ssid, encryption:s.encryption }) + '\n');
+            if (s.mode != 'ap') return;
+            let row = { section:s['.name'], anonymous:s['.anonymous'], device:s.device, ssid:s.ssid,
+                encryption:s.encryption, hidden:s.hidden == '1', disabled:s.disabled == '1' };
+            for (let k in roamKeys) if (s[k] != null) row[k] = s[k];
+            print(encode(row) + '\n');
         });
         exit(0);
     }

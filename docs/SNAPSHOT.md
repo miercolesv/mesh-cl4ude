@@ -51,3 +51,9 @@ The one-shot command keeps v1. The 0.4.0 streaming agent adds a strict data.roam
 ## Version 3
 
 The 0.6.0 live stream adds data.bridge when the LAN management MAC is available. The object contains mac and up to 128 learned {mac, port} entries on wired ports with carrier. The agent reads at most 16 KiB of brforward per sample on little-endian targets, excluding local, multicast and older than 20 second entries. Missing FDB support yields an empty list. Missing bridge identity keeps the v1 or v2 stream. The v3 roam field can be null on a monitoring-only agent. The controller accepts v1–v3 and keeps bridge data in its private RAM cache. The status endpoint correlates only fresh snapshots under 15 seconds old and omits the raw forwarding table. See [path evidence](DISCOVERY.md#what-the-map-means).
+
+## Version 4
+
+From 0.7.0 the live stream adds `data.rf` while an operator-run survey from `mesh-radio` is at most 15 minutes old. The agent sends v1–v3 otherwise, so an older controller keeps working until a survey exists. In v4, `roam` and `bridge` are always present and may be null. `rf` lists up to four surveys, one per interface. Each has dev, country (two letters or 00), age_s (0–900), primary MHz and width (20, 40, 80 or 160). It also carries up to 64 channels with primary, centre, width, busy percent (0–100, one decimal) and the allowed and dfs flags, and up to 64 neighbours with primary, centre, width and dBm (−127 to −1). The interface must appear in `bss`, and every channel must match the survey width. See [RADIO.md](RADIO.md).
+
+In active steering mode the station observations in `roam` come from the AP's own beacon reports and transition responses instead of usteer. The fields and limits are the same, and `state` is null. See [STEERING.md](STEERING.md).

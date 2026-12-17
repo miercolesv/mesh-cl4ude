@@ -152,6 +152,17 @@ fi
             self.assertEqual(cache['clients'][0]['rx_kbps'], 1200900)
             self.assertIsNone(cache['clients'][1]['rx_kbps'])
 
+    def test_sync_reasons(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp) / 'reasons'
+            source = (UI / 'meshmon').read_text().split('function uplink(')[0]
+            script.write_text(source + "print(sprintf('%J', reasons(json(ARGV[0]))));")
+            given = [dict(section='wifinet3', why='radio-down'), dict(section='bad name', why='x'),
+                     dict(section='wifinet2', why='Upper'), 'text', dict(section=5, why='radio-down')]
+            out = json.loads(subprocess.check_output(command(script, json.dumps(given))))
+            self.assertEqual(out, [dict(section='wifinet3', why='radio-down')])
+            self.assertIsNone(json.loads(subprocess.check_output(command(script, '"x"'))))
+
     def test_backhaul(self):
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)

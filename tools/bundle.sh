@@ -1,0 +1,25 @@
+#!/bin/sh
+# Assemble the release ZIP from dist/: four APKs, install and upgrade guides,
+# workstation helpers and one SHA256SUMS covering every file in the archive.
+set -eu
+cd "$(dirname "$0")/.."
+version=0.7.0
+release=$version-r1
+out="dist/mesh-$version"
+for name in mesh-agent mesh-controller mesh-sync luci-app-mesh; do
+    [ -f "dist/$name-$release.apk" ] || { echo "run tools/build-apk.sh first" >&2; exit 1; }
+done
+rm -rf "$out" "$out.zip"
+mkdir -p "$out"
+cp dist/*-"$release".apk docs/INSTALL.md docs/UPGRADE.md tools/roam_probe.py \
+    tools/walk_report.py tools/sanitize.py "$out/"
+(cd "$out" && sha256sum -- * | sed 's#^\([0-9a-f]*\) \*#\1  #' > SHA256SUMS)
+(cd dist && python3 - "mesh-$version" <<'EOF'
+import sys, zipfile, pathlib
+root = pathlib.Path(sys.argv[1])
+with zipfile.ZipFile(root.name + '.zip', 'w', zipfile.ZIP_DEFLATED) as z:
+    for p in sorted(root.iterdir()):
+        z.write(p, p.name)
+EOF
+)
+echo "dist/mesh-$version.zip"

@@ -34,10 +34,14 @@ function summary() {
     c.foreach('meshmon', 'node', function(n) {
         let id = n['.name'];
         if (!match(id, /^[a-zA-Z0-9][a-zA-Z0-9_]{0,31}$/)) return;
-        let s = read(run + id + '.json');
+        let s = read(run + id + '.json'), missing = [];
+        for (let m in (type(s?.missing) == 'array' ? slice(s.missing, 0, 16) : []))
+            if (type(m?.section) == 'string' && match(m.section, /^[a-zA-Z0-9_]{1,64}$/) &&
+                type(m.why) == 'string' && match(m.why, /^[a-z0-9-]{1,32}$/))
+                push(missing, m.section + ': ' + m.why);
         push(nodes, { id, label:n.label || id, parent:n.parent, host:n.host, port:n.port,
             enrolled:n.sync == '1' || id === cfg.id, state:s?.state || 'waiting',
-            revision:s?.revision, age:s ? now - s.at : null });
+            revision:s?.revision, age:s ? now - s.at : null, missing });
     });
     let history = [];
     for (let h in (d.history || []))
@@ -54,7 +58,17 @@ function summary() {
                 if (x.seen+12>now)
                     push(discovery.offers,{session:x.session, id:x.id, host:x.host});
     }
+    // Shared fast-roaming options. Absent keys are left to each AP.
+    let roaming = {};
+    for (let k in ['ieee80211r','mobility_domain','ft_over_ds','ft_psk_generate_local','ieee80211k','bss_transition'])
+        if (type(d.profile[k]) == 'string' && match(d.profile[k], /^[0-9a-f]{1,4}$/)) roaming[k] = d.profile[k];
+    for (let h in history) h.roaming = null;
+    for (let i = 0; i < length(history); i++) {
+        let r = (d.history || [])[i]?.roaming;
+        if (r === '0' || r === '1') history[i].roaming = r;
+    }
     return { discovery, revision:d.revision, ssid:d.profile.ssid, encryption:d.profile.encryption,
+        roaming:length(keys(roaming)) ? roaming : null,
         previous:d.previous ? { ssid:d.previous.ssid, encryption:d.previous.encryption } : null,
         controller:cfg.id, canary:cfg.canary, nodes, history, busy:!!fs.stat(run + 'queue') };
 }

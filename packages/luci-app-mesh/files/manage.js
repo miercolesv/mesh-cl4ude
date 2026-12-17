@@ -72,7 +72,8 @@ return view.extend({
             status.replaceChildren(grid(['Access point', 'Role', 'Revision', 'Last result', 'Age'],
                 data.nodes.map(n => [n.label, n.id === data.controller ? 'Controller' :
                     n.id === data.canary ? 'First AP' : n.enrolled ? 'Managed' : 'Monitoring only',
-                    n.revision, n.state, n.age == null ? null : n.age + 's'])));
+                    n.revision, n.missing?.length ? n.state + ' · ' + n.missing.join(', ') : n.state,
+                    n.age == null ? null : n.age + 's'])));
         }
         async function refresh(force) {
             try {
@@ -143,6 +144,7 @@ return view.extend({
                 'Enroll ' + data.id + ' at ' + data.host + ' and sync the current profile to the listed interfaces?' :
                 'Publish “' + data.ssid + '” (' + data.encryption + '). ' +
                 (r.key_changed ? 'The password will change. ' : 'The password stays the same. ') +
+                (r.roaming_changed ? 'Fast roaming settings change on every managed AP. ' : '') +
                 'Changed radios may disconnect clients. Offline APs catch up later.',
                 grid(['AP', 'Result', 'Targets', 'Changes'], r.checks.map(c =>
                     [c.id, c.state, c.targets.join(', ') || '—', pair || c.state === 'offline' ? 'On sync' : c.changed.join(', ') || 'None'])),
@@ -162,6 +164,17 @@ return view.extend({
             const check = field(p, 'repeat', 'Confirm password');
             check.type = 'password';
             check.autocomplete = 'new-password';
+            const r = model.roaming;
+            const current = !r ? 'Each AP keeps its own settings' : r.ieee80211r === '1' ?
+                '802.11r on · mobility domain ' + (r.mobility_domain || '—') + ' · 802.11k ' +
+                (r.ieee80211k === '1' ? 'on' : 'off') + ' · 802.11v ' + (r.bss_transition === '1' ? 'on' : 'off') :
+                'Fast roaming off on all managed APs';
+            const roam = field(p, 'roaming', 'Fast roaming (802.11r/k/v)', '', [
+                ['', 'Keep · ' + current], ['on', 'On for all managed APs'],
+                ['off', 'Off for all managed APs'], ['unmanaged', 'Leave to each AP']]);
+            const domain = field(p, 'domain', 'Mobility domain', r?.mobility_domain || '');
+            domain.placeholder = '4 hex digits, blank derives one from the SSID';
+            domain.maxLength = 4;
             const controls = el('div', 'cbi-page-actions');
             controls.append(button('Preview', 'action', () => {
                 if (!ssid.value || new TextEncoder().encode(ssid.value).length > 32)
@@ -169,7 +182,11 @@ return view.extend({
                 if (key.value !== check.value) return notify('Passwords do not match.', true);
                 if (key.value && !/^[ -~]{8,63}$/.test(key.value))
                     return notify('Use 8–63 printable ASCII characters.', true);
+                if (domain.value && !/^[0-9a-fA-F]{4}$/.test(domain.value))
+                    return notify('The mobility domain is four hexadecimal digits.', true);
                 const data = { ssid:ssid.value, encryption:mode.value, key:key.value };
+                if (roam.value) data.roaming = roam.value;
+                if (roam.value === 'on' && domain.value) data.mobility_domain = domain.value.toLowerCase();
                 key.value = check.value = '';
                 run('preview', data);
             }));
@@ -181,8 +198,9 @@ return view.extend({
             status = el('div');
             live.append(status);
             const history = section(content, 'Revision history', 'Last 20 desired revisions. The immediately preceding profile can be restored.');
-            history.append(grid(['Revision', 'Action', 'SSID', 'Encryption', 'Time'],
+            history.append(grid(['Revision', 'Action', 'SSID', 'Encryption', 'Fast roaming', 'Time'],
                 model.history.slice().reverse().map(h => [h.revision, h.action, h.ssid, h.encryption,
+                    h.roaming === '1' ? 'On' : h.roaming === '0' ? 'Off' : null,
                     h.timestamp ? new Date(h.timestamp * 1000).toLocaleString() : null])));
             const discovery = section(content, 'Discover wired access points',
                 'Open a three-minute window, then run mesh-sync pair on the new AP. Its local ID, Wi-Fi targets and receiver must already be configured. Use trusted HTTPS.');

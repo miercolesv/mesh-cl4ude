@@ -1,4 +1,4 @@
-# Home mesh handout · v0.6.0
+# Home mesh handout · v0.7.0
 
 **17 December 2026 · OpenWrt 25.12.6 · [Installed baseline source](https://github.com/miercolesv/mesh-code/commit/be255b4d3f8c6ed00981c2d21766fa0df6222912)**
 
@@ -12,6 +12,7 @@
 - **In development** — v0.4.0 passed 38 automated tests and desktop and mobile LuCI checks with synthetic data. The operator reported the 0.4.0 update installed. The walk test is pending. The [0.5.0 lab trial](TRIAL.md) is optional and has no hardware validation yet.
 
 - **0.6.0** adds temporary pairing, passive usteer peer visibility and wired path inference. The hardware rollout is pending.
+- **0.7.0** (local, not yet installed) stops an inactive AP such as hall from queueing the Flint. It names the failing interface, adds `mesh-diag`, channel surveys, central 802.11r/k/v and opt-in active steering. [Upgrade guide](UPGRADE.md). Run `mesh-diag` on hall first. It shows why wifinet3 is not serving.
 
 ## Layout and Wi-Fi ownership
 
@@ -30,7 +31,7 @@ The latest hall sample shows 1 Gbps full duplex on inferred eth0. Earlier sample
 
 ## Before the walk
 
-1. On each device run `apk info -v | grep -E '^(mesh-|luci-app-mesh-)'` to check versions. The walk test works with 0.4.0 or later. Follow the [0.6.0 upgrade commands](DISCOVERY.md#upgrade-existing-nodes) for automatic discovery. The development APKs are unsigned.
+1. On each device run `apk info -v | grep -E '^(mesh-|luci-app-mesh-)'` to check versions. The walk test works with 0.4.0 or later. Follow the [0.7.0 upgrade guide](UPGRADE.md). The development APKs are unsigned.
 2. On the Flint run the checks below. Expect each managed node to verify the same desired revision. Confirm three reporting nodes before enrollment and four afterwards and review any excluded APs. An old agent can still report basic telemetry.
 3. In **LuCI → Status → Mesh topology → Clients**, identify the test phone using the MAC it uses for this network. Open **Roaming** on a second device so the results stay visible.
 
@@ -62,4 +63,4 @@ Keep raw output private because it includes device identifiers. Share a sanitize
 
 Use **Network → Mesh Wi-Fi** on the Flint for [preview, apply and rollback](LUCI.md). Use wired administration and verify the target list first. A failed confirmation triggers local recovery after roughly 90 seconds. A working but unwanted password can still pass verification. Check association, DHCP and connectivity with a real client. To restore the preceding shared profile, use **Rollback** or run `mesh-sync rollback` on the Flint.
 
-For the next development session, compare the walk results against the [M4 and M5 criteria](https://github.com/miercolesv/mesh-system/blob/main/docs/MASTER_IMPLEMENTATION_PLAN.md). Investigate missing reports and repeated reversals before considering a voluntary steering trial on an isolated pair. Keep a single steering authority.
+For the next development session, compare the walk results against the [M4 and M5 criteria](https://github.com/miercolesv/mesh-system/blob/main/docs/MASTER_IMPLEMENTATION_PLAN.md) with [walk_report.py](TOOLS.md#walk-test-reports). Then turn fast roaming on for the house and try [active steering](STEERING.md#active-steering) on one AP pair before enabling it everywhere. Keep a single steering authority: `mesh-sync steering active` stops usteer on that node and `mesh-sync steering shadow` restores it.
