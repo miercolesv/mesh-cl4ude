@@ -110,6 +110,7 @@ i=0   # wait for the WAN lease before using the network
 until vm 'ip -4 route | grep -q ^default'; do
     i=$((i + 1)); [ $i -lt 30 ] || fail "no WAN route"; sleep 2
 done
+# shellcheck disable=SC2016 # expands on the router
 vm '. /etc/openwrt_release; echo "$DISTRIB_DESCRIPTION, $(apk --version)"'
 vm 'echo "--- repositories.d:"; head -n 50 /etc/apk/repositories.d/*'
 

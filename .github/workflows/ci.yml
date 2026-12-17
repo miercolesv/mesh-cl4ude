@@ -38,7 +38,7 @@ jobs:
           tools/build-host-tools.sh
 
       - name: Lint shell
-        run: shellcheck -s sh tools/*.sh packages/mesh-sync/files/mesh-sync
+        run: shellcheck -s sh tools/*.sh tests/*.sh packages/mesh-sync/files/mesh-sync
 
       - name: Tests
         run: |
