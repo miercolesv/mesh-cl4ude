@@ -63,7 +63,7 @@ apk update && apk upgrade
 
 A plain `apk upgrade` also upgrades OpenWrt's own packages. To update only mesh-code, name the packages: `apk upgrade mesh-agent mesh-sync luci-app-mesh-ap` (plus `mesh-controller luci-app-mesh` on the router). Update the router first, then the APs, as in the [guide](docs/GUIDE.md#update). The router's monitoring restarts by itself. The sync service does not, so that an update can never cut into a rollout. Once `mesh-sync status` on the router shows no rollout in progress, restart it on each node that has a mesh ID: `[ -z "$(uci -q get meshsync.local.id)" ] || /etc/init.d/meshsync restart`.
 
-apk only installs a higher version. Every published release has a new `-rN`, and `tools/publish-feed.sh` refuses to publish one that isn't higher (see [Build and test](#build-and-test)).
+apk only installs a higher version. Every published release has a new `-rN`, and publishing refuses a version that isn't higher (see [Build and test](#build-and-test)).
 
 ## Documentation
 
@@ -116,18 +116,16 @@ tools/bundle.sh                                      # dist/mesh-0.7.0.zip
 APK_DIR=dist tools/install-node.sh --controller 192.0.2.1
 ```
 
-Publish the signed feed from your own machine (the signing key stays in `~/.config/mesh-feed/mesh-feed.key`, outside the repository; [keys/mesh-feed.pem](keys/mesh-feed.pem) is its public half):
+The signed feed is published by the `feed` job of the [workflow](.github/workflows/ci.yml): on every push to main, after the tests pass, it checks whether the version in `tools/build-apk.sh` is higher than the feed's. If it is, it runs [tests/feed-vm.sh](tests/feed-vm.sh) on an emulated OpenWrt 25.12.6 router, signs `packages.adb` with the `FEED_SIGNING_KEY` repository secret and pushes the `feed` branch. Otherwise it publishes nothing. To release:
 
 ```sh
-STAGING_DIR_HOST=<sdk>/staging_dir/host sh tools/publish-feed.sh          # stops if the version did not go up
-STAGING_DIR_HOST=<sdk>/staging_dir/host sh tools/publish-feed.sh --bump   # raises -rN, commits it, publishes
-git push origin main                                                       # after --bump: the version change
-STAGING_DIR_HOST=<sdk>/staging_dir/host sh tests/feed-vm.sh               # whole flow on an emulated OpenWrt 25.12.6
+STAGING_DIR_HOST=<sdk>/staging_dir/host sh tools/publish-feed.sh --bump    # raises -rN above the feed's and commits "Release ..."
+git push origin main                                                        # CI tests, signs and publishes
 ```
 
-`publish-feed.sh` works from a clean tree, checks that the key matches the public key, builds the packages, signs `packages.adb` with `apk mkndx`, checks it against the public key, and pushes the `feed` branch. The previous release's packages stay on the branch for one release, because raw.githubusercontent.com can serve the old index for a few minutes. `tests/feed-vm.sh` uses a throwaway clone, key and local remote: it adds the feed on a QEMU router, installs, publishes a higher release, upgrades, and checks that a changed or re-signed index is rejected.
+[keys/mesh-feed.pem](keys/mesh-feed.pem) is the public half of the signing key. The private half is kept outside the repository, in `~/.config/mesh-feed/mesh-feed.key` and the repository secret. `tools/publish-feed.sh` refuses a version that isn't higher than the feed's and a key that doesn't match the public key. It checks the signed index against the public key before pushing. The previous release's packages stay on the branch for one release, because raw.githubusercontent.com can serve the old index for a few minutes. Without CI, the same script publishes from your machine: `STAGING_DIR_HOST=<sdk>/staging_dir/host sh tools/publish-feed.sh`. `tests/feed-vm.sh` uses a throwaway clone, key and local remote. It adds the feed on a QEMU router, installs, publishes a higher release, upgrades, and checks that a changed or re-signed index is rejected.
 
-`python3 tools/check-ui.py` drives the offline preview in Chromium with Playwright on desktop and phone widths. Set `LUCI_THEME` to a LuCI theme directory for a styled preview. The [workflow](.github/workflows/ci.yml) runs the same steps on every push.
+`python3 tools/check-ui.py` drives the offline preview in Chromium with Playwright on desktop and phone widths. Set `LUCI_THEME` to a LuCI theme directory for a styled preview. The workflow runs the same steps on every push.
 
 ## Status
 

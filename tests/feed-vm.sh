@@ -2,13 +2,14 @@
 # End-to-end test of the signed feed on an emulated OpenWrt 25.12 router (QEMU).
 #
 #   STAGING_DIR_HOST=<sdk>/staging_dir/host sh tests/feed-vm.sh
+#   APK=/opt/mesh-host/bin/apk sh tests/feed-vm.sh      (fakeroot on PATH; as in CI)
 #
 # Works on a throwaway clone with a throwaway key and a local git remote, so it
 # never touches the real feed, the real key or this checkout. It boots the
 # official x86-64 image (the packages are noarch), serves the feed branch over
 # HTTP on the host, then on the router: tools/add-feed.sh (twice: no duplicate
 # line), apk add of all five packages, a publish that must be refused because the
-# version did not go up, a publish with --bump, apk upgrade to the new release,
+# version did not go up, --bump and a new publish, apk upgrade to the new release,
 # and two tampered indexes (changed bytes; re-signed with another key) that apk
 # must reject.
 #
@@ -22,9 +23,13 @@ WORK=${WORK:-$(mktemp -d)}
 CACHE=${VM_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/mesh-feed-vm}
 SSH_PORT=${SSH_PORT:-2223}
 HTTP_PORT=${HTTP_PORT:-8089}
-: "${STAGING_DIR_HOST:?set STAGING_DIR_HOST to the SDK staging_dir/host}"
-APK=$STAGING_DIR_HOST/bin/apk
-export STAGING_DIR_HOST
+if [ -n "${STAGING_DIR_HOST:-}" ]; then
+    APK=$STAGING_DIR_HOST/bin/apk
+    export STAGING_DIR_HOST
+else
+    : "${APK:?set STAGING_DIR_HOST to the SDK staging_dir/host, or APK to an apk-tools v3 binary}"
+    export APK
+fi
 FEED=http://10.0.2.2:$HTTP_PORT
 ALL='mesh-agent mesh-sync luci-app-mesh-ap mesh-controller luci-app-mesh'
 
@@ -142,11 +147,15 @@ ok "no package pinned to a file"
 step "publish without a version change must be refused"
 if publish > "$WORK/refuse.out" 2>&1; then cat "$WORK/refuse.out"; fail "published $v1 twice"; fi
 cat "$WORK/refuse.out"
-ok "refused"
+rc=0; publish --check || rc=$?
+[ "$rc" = 3 ] || fail "--check exited $rc for an unchanged version, expected 3"
+ok "refused; --check says nothing to publish"
 
-step "publish with --bump"
+step "--bump, then publish"
 publish --bump
 v2=$(version)
+publish --check || fail "--check after --bump does not allow publishing"
+publish
 [ "$("$APK" version -t "$v2" "$v1")" = '>' ] || fail "$v2 is not higher than $v1"
 serve_refresh
 ls "$WORK/www"

@@ -2,7 +2,8 @@ name: ci
 
 # Unit and integration tests against ucode at the OpenWrt 25.12.6 pin, the
 # offline LuCI check in Chromium, and unsigned noarch APKs as an artifact.
-# Nothing is published and no router is contacted.
+# On main, the feed job then publishes the signed apk feed (feed branch) when
+# the version in tools/build-apk.sh is higher than the feed's. No router is contacted.
 
 on:
   push:
@@ -64,3 +65,96 @@ jobs:
             dist/*.apk
             dist/SHA256SUMS
             dist/mesh-*.zip
+
+  feed:
+    needs: test
+    if: >-
+      github.repository == 'miercolesv/mesh-cl4ude' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency:
+      group: feed
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # tests/feed-vm.sh clones the checkout
+
+      - name: Host packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q build-essential cmake meson ninja-build pkg-config \
+            libjson-c-dev libssl-dev zlib1g-dev libzstd-dev libmd-dev fakeroot openssh-client qemu-system-x86
+
+      - name: Cache host tools
+        id: tools
+        uses: actions/cache@v4
+        with:
+          path: /opt/mesh-host
+          key: mesh-host-${{ hashFiles('tools/build-host-tools.sh') }}
+
+      - name: Build libubox, uci, ucode and apk-tools
+        if: steps.tools.outputs.cache-hit != 'true'
+        run: |
+          sudo mkdir -p "$PREFIX" && sudo chown "$USER" "$PREFIX"
+          tools/build-host-tools.sh
+
+      - name: Is the version higher than the feed's?
+        id: check
+        run: |
+          rc=0
+          APK="$PREFIX/bin/apk" sh tools/publish-feed.sh --check || rc=$?
+          case $rc in
+            0) echo "publish=true" >> "$GITHUB_OUTPUT" ;;
+            3) echo "publish=false" >> "$GITHUB_OUTPUT" ;;
+            *) exit "$rc" ;;
+          esac
+
+      - name: Enable KVM
+        if: steps.check.outputs.publish == 'true'
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
+            sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Feed test on an emulated OpenWrt 25.12.6 router
+        if: steps.check.outputs.publish == 'true'
+        run: APK="$PREFIX/bin/apk" sh tests/feed-vm.sh
+
+      - name: Sign and publish the feed
+        if: steps.check.outputs.publish == 'true'
+        env:
+          FEED_SIGNING_KEY: ${{ secrets.FEED_SIGNING_KEY }}
+        run: |
+          if [ -z "$FEED_SIGNING_KEY" ]; then
+            echo "::error::The FEED_SIGNING_KEY repository secret is not set"
+            exit 1
+          fi
+          (umask 077; printf '%s\n' "$FEED_SIGNING_KEY" > "$RUNNER_TEMP/feed.key")
+          git config user.name miercolesv
+          git config user.email 210245527+miercolesv@users.noreply.github.com
+          rc=0
+          APK="$PREFIX/bin/apk" FEED_KEY="$RUNNER_TEMP/feed.key" sh tools/publish-feed.sh || rc=$?
+          rm -f "$RUNNER_TEMP/feed.key"
+          exit "$rc"
+
+      - name: Check the published feed
+        if: steps.check.outputs.publish == 'true'
+        run: |
+          base=https://raw.githubusercontent.com/${{ github.repository }}/feed
+          version=$(sed -n 's/^version=//p' tools/build-apk.sh)
+          mkdir -p "$RUNNER_TEMP/keys" && cp keys/mesh-feed.pem "$RUNNER_TEMP/keys/"
+          for i in $(seq 1 30); do
+            curl -fsS -o "$RUNNER_TEMP/packages.adb" "$base/packages.adb" &&
+              "$PREFIX/bin/apk" --keys-dir "$RUNNER_TEMP/keys" --repositories-file /dev/null \
+                --repository "$RUNNER_TEMP/packages.adb" --no-cache search -x mesh-agent 2>&1 |
+              tee "$RUNNER_TEMP/search.out" | grep -q "^mesh-agent-$version\$" && break
+            sleep 20
+          done
+          cat "$RUNNER_TEMP/search.out"
+          ! grep -q UNTRUSTED "$RUNNER_TEMP/search.out"
+          grep -q "^mesh-agent-$version\$" "$RUNNER_TEMP/search.out"
+          curl -fsSI "$base/mesh-agent-$version.apk" | head -n 1

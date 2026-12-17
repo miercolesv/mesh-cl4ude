@@ -1,13 +1,18 @@
 #!/bin/sh
-# Build the mesh packages and publish them as a signed apk feed on the "feed"
-# branch, served to routers from
+# Publish the mesh packages as a signed apk feed on the "feed" branch, served
+# to routers from
 #   https://raw.githubusercontent.com/<owner>/<repo>/feed/packages.adb
+# The CI feed job runs this on every push to main; it also works by hand.
 #
-#   sh tools/publish-feed.sh [--bump] [--no-push] [--remote NAME]
+#   sh tools/publish-feed.sh [--remote NAME] [--no-push]   build, sign, push
+#   sh tools/publish-feed.sh --check                       would a publish go ahead?
+#   sh tools/publish-feed.sh --bump                        raise -rN for the next release
 #
-# --bump      if the version in tools/build-apk.sh is not higher than the one on
-#             the feed, raise its -rN release until it is and commit that change
-#             on the current branch. Without --bump the script stops and says so.
+# Publishing stops if the version in tools/build-apk.sh is not higher than the
+# one on the feed, because apk upgrade only takes a higher version.
+# --check     exit 0 if the version is higher than the feed's, 3 if not. No key needed.
+# --bump      raise the -rN release until it is higher than the feed's and
+#             commit that on the current branch. No key needed; push it yourself.
 # --no-push   build and commit the feed branch locally, but do not push it.
 # --remote    git remote to read the feed from and push it to (default: origin).
 #
@@ -18,13 +23,14 @@ set -eu
 cd "$(dirname "$0")/.."
 ROOT=$(pwd)
 
-bump=0 push=1 remote=origin bumped=
+mode=publish push=1 remote=origin
 while [ $# -gt 0 ]; do
     case "$1" in
-        --bump) bump=1 ;;
+        --bump) mode=bump ;;
+        --check) mode=check ;;
         --no-push) push=0 ;;
         --remote) [ $# -ge 2 ] || { echo "--remote needs a name" >&2; exit 2; }; remote=$2; shift ;;
-        *) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
+        *) sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
     esac
     shift
 done
@@ -41,18 +47,6 @@ else
     : "${APK:?Set STAGING_DIR_HOST to the SDK staging_dir/host, or APK to an apk-tools v3 binary}"
 fi
 [ -x "$APK" ] || die "no apk binary at $APK"
-
-# The private key: present, private, outside the repository, matching keys/mesh-feed.pem.
-[ -f "$KEY" ] || die "no signing key at $KEY (set FEED_KEY)"
-case "$(cd "$(dirname "$KEY")" && pwd)/" in
-    "$ROOT"/*) die "the signing key must not be inside the repository" ;;
-esac
-case "$(ls -l "$KEY")" in
-    -???------*) ;;
-    *) die "$KEY is readable by other users: chmod 600 it" ;;
-esac
-openssl pkey -in "$KEY" -pubout 2>/dev/null | cmp -s - "$PUB" ||
-    die "$KEY is not the private half of $PUB"
 
 [ -z "$(git status --porcelain)" ] || die "commit or stash your changes first: the feed is built from a clean tree"
 
@@ -89,21 +83,41 @@ stale() {
     return 1
 }
 if blocker=$(stale "$version"); then
-    if [ "$bump" = 0 ]; then
-        die "the feed already has ${blocker% *} ${blocker#* } and the build would be $version.
-Raise the version in tools/build-apk.sh, or run again with --bump to raise -rN."
-    fi
+    case "$mode" in
+        check)
+            echo "the feed already has ${blocker% *} ${blocker#* } and the build would be $version: nothing to publish"
+            exit 3 ;;
+        publish)
+            die "the feed already has ${blocker% *} ${blocker#* } and the build would be $version.
+Raise the version in tools/build-apk.sh, or run with --bump to raise -rN." ;;
+    esac
     base=${version%-r*} rel=${version##*-r}
     case "$rel" in ''|*[!0-9]*) die "cannot bump $version: it does not end in -rN" ;; esac
     while blocker=$(stale "$base-r$rel"); do rel=$((rel + 1)); done
-    old_version=$version version=$base-r$rel
-    sed -i "s/^version=$old_version\$/version=$version/" tools/build-apk.sh
-    sed -i "s/VERSION:-$old_version}/VERSION:-$version}/" tools/install-node.sh
+    sed -i "s/^version=$version\$/version=$base-r$rel/" tools/build-apk.sh
+    sed -i "s/VERSION:-$version}/VERSION:-$base-r$rel}/" tools/install-node.sh
     git add tools/build-apk.sh tools/install-node.sh
-    git commit -q -m "Release $version"
-    bumped=$(git rev-parse --abbrev-ref HEAD)
-    echo "bumped $old_version -> $version (committed on $bumped)"
+    git commit -q -m "Release $base-r$rel"
+    echo "bumped $version -> $base-r$rel, committed on $(git rev-parse --abbrev-ref HEAD)"
+    echo "push it to publish: git push $remote $(git rev-parse --abbrev-ref HEAD)"
+    exit 0
 fi
+case "$mode" in
+    check) echo "$version is higher than the feed: it would be published"; exit 0 ;;
+    bump) echo "$version is already higher than the feed: nothing to bump"; exit 0 ;;
+esac
+
+# The private key: present, private, outside the repository, matching keys/mesh-feed.pem.
+[ -f "$KEY" ] || die "no signing key at $KEY (set FEED_KEY)"
+case "$(cd "$(dirname "$KEY")" && pwd)/" in
+    "$ROOT"/*) die "the signing key must not be inside the repository" ;;
+esac
+case "$(ls -l "$KEY")" in
+    -???------*) ;;
+    *) die "$KEY is readable by other users: chmod 600 it" ;;
+esac
+openssl pkey -in "$KEY" -pubout 2>/dev/null | cmp -s - "$PUB" ||
+    die "$KEY is not the private half of $PUB"
 
 sh tools/build-apk.sh >/dev/null
 for name in $NAMES; do
@@ -168,4 +182,3 @@ if [ "$push" = 1 ]; then
 else
     echo "not pushed (--no-push): git push $remote $BRANCH"
 fi
-[ -z "$bumped" ] || echo "the version change is committed on $bumped but not pushed: git push $remote $bumped"
