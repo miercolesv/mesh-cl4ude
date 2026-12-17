@@ -36,7 +36,34 @@ The [guide](docs/GUIDE.md) walks through it.
 
 ![Mesh node page on an AP, sample data](docs/img/node.png) Already on 0.6.0? See [UPGRADE.md](docs/UPGRADE.md).
 
-The APKs are unsigned development builds, installed with `--allow-untrusted`. Use only packages you built yourself or checked against SHA256SUMS.
+The APKs in the bundle are unsigned development builds, installed with `--allow-untrusted`. Use only packages you built yourself or checked against SHA256SUMS. The package feed below is signed and needs neither.
+
+## Install from the feed
+
+The same packages are published as a signed apk feed on the [`feed` branch](https://github.com/miercolesv/mesh-cl4ude/tree/feed), for OpenWrt 25.12 (apk-tools v3). Add it once on each node, from a computer with SSH:
+
+```sh
+ssh root@192.0.2.1 'wget -qO- https://raw.githubusercontent.com/miercolesv/mesh-cl4ude/main/tools/add-feed.sh | sh'
+```
+
+[`add-feed.sh`](tools/add-feed.sh) installs the feed's public key as `/etc/apk/keys/mesh-feed.pem`, adds `https://raw.githubusercontent.com/miercolesv/mesh-cl4ude/feed/packages.adb` to `/etc/apk/repositories.d/customfeeds.list` (only once, however often it runs), lets packages installed earlier from `.apk` files follow the feed, and runs `apk update`. It installs nothing. Then, on the node:
+
+```sh
+apk add mesh-agent mesh-sync luci-app-mesh-ap                                   # each AP
+apk add mesh-agent mesh-sync luci-app-mesh-ap mesh-controller luci-app-mesh     # the router
+```
+
+Dependencies come from the normal OpenWrt feeds. Setup continues in LuCI as in the quick start.
+
+## Update
+
+```sh
+apk update && apk upgrade
+```
+
+A plain `apk upgrade` also upgrades OpenWrt's own packages. To update only mesh-code, name the packages: `apk upgrade mesh-agent mesh-sync luci-app-mesh-ap` (plus `mesh-controller luci-app-mesh` on the router). Update the router first, then the APs, as in the [guide](docs/GUIDE.md#update). The router's monitoring restarts by itself. The sync service does not, so that an update can never cut into a rollout. Once `mesh-sync status` on the router shows no rollout in progress, restart it on each node that has a mesh ID: `[ -z "$(uci -q get meshsync.local.id)" ] || /etc/init.d/meshsync restart`.
+
+apk only installs a higher version. Every published release has a new `-rN`, and `tools/publish-feed.sh` refuses to publish one that isn't higher (see [Build and test](#build-and-test)).
 
 ## Documentation
 
@@ -88,6 +115,17 @@ APK=$HOME/mesh-host/bin/apk tools/build-apk.sh       # noarch APKs into dist/
 tools/bundle.sh                                      # dist/mesh-0.7.0.zip
 APK_DIR=dist tools/install-node.sh --controller 192.0.2.1
 ```
+
+Publish the signed feed from your own machine (the signing key stays in `~/.config/mesh-feed/mesh-feed.key`, outside the repository; [keys/mesh-feed.pem](keys/mesh-feed.pem) is its public half):
+
+```sh
+STAGING_DIR_HOST=<sdk>/staging_dir/host sh tools/publish-feed.sh          # stops if the version did not go up
+STAGING_DIR_HOST=<sdk>/staging_dir/host sh tools/publish-feed.sh --bump   # raises -rN, commits it, publishes
+git push origin main                                                       # after --bump: the version change
+STAGING_DIR_HOST=<sdk>/staging_dir/host sh tests/feed-vm.sh               # whole flow on an emulated OpenWrt 25.12.6
+```
+
+`publish-feed.sh` works from a clean tree, checks that the key matches the public key, builds the packages, signs `packages.adb` with `apk mkndx`, checks it against the public key, and pushes the `feed` branch. The previous release's packages stay on the branch for one release, because raw.githubusercontent.com can serve the old index for a few minutes. `tests/feed-vm.sh` uses a throwaway clone, key and local remote: it adds the feed on a QEMU router, installs, publishes a higher release, upgrades, and checks that a changed or re-signed index is rejected.
 
 `python3 tools/check-ui.py` drives the offline preview in Chromium with Playwright on desktop and phone widths. Set `LUCI_THEME` to a LuCI theme directory for a styled preview. The [workflow](.github/workflows/ci.yml) runs the same steps on every push.
 

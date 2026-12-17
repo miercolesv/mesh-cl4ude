@@ -25,6 +25,33 @@ Save a private backup of each router first (System → Backup / Flash firmware).
 
 The commands below use example addresses: Flint `192.0.2.1`, hall `192.0.2.2`, floor1 `192.0.2.3`, attic `192.0.2.4`. Replace them with yours.
 
+## Install from the feed
+
+Instead of the zip bundle, every node can take the packages from the signed mesh-code feed. apk then checks them against the feed's key, installs the dependencies and later finds updates by itself. The feed is for OpenWrt 25.12 (apk-tools v3) and is served from the repository's `feed` branch.
+
+**1. Add the feed** to each node, from your computer:
+
+```sh
+ssh root@192.0.2.1 'wget -qO- https://raw.githubusercontent.com/miercolesv/mesh-cl4ude/main/tools/add-feed.sh | sh'
+```
+
+The script installs the feed's public key as `/etc/apk/keys/mesh-feed.pem`, adds this line to `/etc/apk/repositories.d/customfeeds.list` once:
+
+```
+https://raw.githubusercontent.com/miercolesv/mesh-cl4ude/feed/packages.adb
+```
+
+and runs `apk update`. It also unpins mesh-code packages that were installed from `.apk` files with `install-node.sh`, so `apk upgrade` can replace them. Running it again changes nothing. It ends by listing the versions on the feed.
+
+**2. Install the packages** on the node:
+
+```sh
+apk add mesh-agent mesh-sync luci-app-mesh-ap                                   # each AP
+apk add mesh-agent mesh-sync luci-app-mesh-ap mesh-controller luci-app-mesh     # Flint
+```
+
+No `--allow-untrusted`: if `apk update` prints `UNTRUSTED signature` for the mesh feed, stop and check the key. Then carry on with LuCI as in [Install in a new house](#install-in-a-new-house), from step 2.
+
 ## Upgrade an existing house
 
 Use this when the Flint already has a published profile, for example revision 1. Keep your IDs, keys, targets and canary. Don’t reinitialize or republish. Wait until `mesh-sync status` shows no rollout in progress.
@@ -50,7 +77,31 @@ ubus call meshmon roaming | jsonfilter -e '@.mode' -e '@.excluded'
 
 Expect each AP to be `verified` at the current revision and the mode to be `shadow`. An AP that shows `inactive` names its interface and reason, for example `hall inactive wifinet3:radio-down`. The others carry on. To fix it, see Troubleshooting below.
 
-The APKs are unsigned development builds, so `--allow-untrusted` is needed. Use it only with files you built or checked against SHA256SUMS.
+The APKs in the bundle are unsigned development builds, so `--allow-untrusted` is needed. Use it only with files you built or checked against SHA256SUMS. Nodes that use the signed feed update as in [Update](#update) instead.
+
+## Update
+
+On a node that uses the feed (see [Install from the feed](#install-from-the-feed)):
+
+```sh
+apk update && apk upgrade
+```
+
+A plain `apk upgrade` also upgrades OpenWrt's own packages. To update only mesh-code, name them:
+
+```sh
+apk update && apk upgrade mesh-agent mesh-sync luci-app-mesh-ap mesh-controller luci-app-mesh   # Flint
+apk update && apk upgrade mesh-agent mesh-sync luci-app-mesh-ap                                 # each AP
+```
+
+Keep the order from the upgrade above: the Flint first, then the APs. Wait until `mesh-sync status` shows no rollout in progress. The Flint's monitoring restarts by itself after the update. The sync service doesn't, so that an update can never cut into a confirmation window. Restart it on each updated node, then reconnect the streams from the Flint:
+
+```sh
+ssh root@192.0.2.2 '[ -z "$(uci -q get meshsync.local.id)" ] || /etc/init.d/meshsync restart'   # each node, the Flint included
+ssh root@192.0.2.1 '/etc/init.d/meshmon restart && mesh-sync status'
+```
+
+`apk list -I | grep -E '^(mesh-|luci-app-mesh)'` shows the installed versions. apk only installs a version higher than the installed one. Each release on the feed has a new `-rN` (for example 0.7.0-r2), and the publishing script refuses to publish a version that isn't higher. raw.githubusercontent.com can take a few minutes to serve a new release. If `apk upgrade` finds nothing right after a release, run `apk update` again a little later.
 
 ## Install in a new house
 
