@@ -6,3 +6,9 @@ __pycache__/
 /captures/
 *.local.jsonl
 *.local.json
+# Feed signing keys: the private key lives in ~/.config/mesh-feed/, never here.
+*.key
+*.key.*
+*-feed.key
+*.rsa
+/feed/
