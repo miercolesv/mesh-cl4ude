@@ -665,7 +665,9 @@ function web(d, list) {
             }
             // Never disclose the shared credential before explicit enrollment.
             let r = checkPeer(peer, d, { ssid:'mesh-check', encryption:'psk2', key:'probe-only' });
-            ensure(r.state == 'ready' && length(r.targets), 'check-pairing');
+            // Say why the check failed: offline (SSH), watchdog-required, unsupported-interface...
+            ensure(r.state == 'ready' && length(r.targets),
+                'check-failed-' + (r.state == 'ready' ? 'no-targets' : substr(r.state, 0, 40)));
             push(checks, { id:peer.id, state:r.state, targets:r.targets, changed:[] });
         } else {
             ensure(type(data.key) == 'string', 'invalid-passphrase');
