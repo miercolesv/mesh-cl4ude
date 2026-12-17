@@ -633,6 +633,11 @@ function candidate(data, d) {
     return { id, host, parent:data.parent, label:data.label || id, port:data.port };
 }
 
+// A canary that is configured and still enrolled. After the only AP is
+// removed there is none, and the next enrolled AP takes the role.
+function firstReady() {
+    return valid(cfg.canary, idRE) && uci.cursor().get('meshmon', cfg.canary, 'sync') == '1';
+}
 function pairing() {
     return loadfile('/usr/share/mesh-sync/pair.uc')()({
         cfg, idRE, run, ensure, write, read, save, now, valid
@@ -641,11 +646,28 @@ function pairing() {
 function web(d, list) {
     let a = job.action, data = job.data;
     ensure(data.revision === d.revision, 'revision-changed');
-    ensure(d.revision || cfg.canary || index(['discover', 'close', 'probe', 'enroll'], a) >= 0, 'add-first-ap');
+    ensure(firstReady() || index(['discover', 'close', 'probe', 'enroll', 'remove'], a) >= 0, 'add-first-ap');
     if (a === 'discover' || a === 'close') {
         fs.unlink(run + 'window');
         if (a === 'discover') save(run + 'window', { token:uuid(), until:now()+180 });
         return { state:a === 'discover' ? 'searching' : 'closed' };
+    }
+    if (a == 'remove') {
+        // Stop managing and monitoring one AP. Its Wi-Fi keeps the last
+        // applied settings; its forced-command keys are removed on the AP.
+        let c = uci.cursor(), id = data.id;
+        ensure(valid(id, idRE) && id !== cfg.id && c.get('meshmon', id) == 'node' &&
+            c.get('meshmon', id, 'host') !== 'local', 'invalid-node');
+        ensure(!length(keys(c.changes('meshmon') || {})), 'pending-config');
+        ensure(c.delete('meshmon', id) && c.commit('meshmon'), 'remove-failed');
+        if (cfg.canary === id) {
+            c.delete('meshsync', 'local', 'canary');
+            c.commit('meshsync');
+            cfg.canary = null;
+        }
+        fs.unlink(run + id + '.json');
+        system('/etc/init.d/meshmon reload >/dev/null', 10000);
+        return { state:'removed', id };
     }
     if (a == 'rollback') {
         ensure(d.previous, 'no-previous-profile');
@@ -713,7 +735,7 @@ function web(d, list) {
         fs.unlink(file);
         // The first enrolled AP becomes the canary, and the controller's own
         // baseline settings are published to it as revision 1.
-        if (!cfg.canary) {
+        if (!firstReady()) {
             ensure(c.set('meshsync', 'local', 'canary', peer.id) && c.commit('meshsync'), 'enroll-failed');
             cfg.canary = peer.id;
         }
@@ -871,7 +893,7 @@ function controller() {
     ensure(d, 'initialize-first');
     // Before the first AP is enrolled there is no canary yet. Discovery,
     // pairing and enrollment still work; enrolling it publishes revision 1.
-    if (job && !d.revision && !cfg.canary) return web(d, []);
+    if (job && !firstReady()) return web(d, []);
     let list = peers();
     if (cmd === 'trial-check' || cmd === 'trial-run') return trialController(d, list);
     if (cmd === 'steer') return steerController(d, list);

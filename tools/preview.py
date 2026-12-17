@@ -75,7 +75,7 @@ out.write_text('<!doctype html><html data-darkmode="' + dark + '">'+"""<meta cha
 <div id="notes"></div><div id="app"></div><div id="modal"></div></div><script>
 // Minimal stand-ins for the LuCI runtime: E(), _(), L.url, String.format.
 window._ = s => s;
-String.prototype.format = function(...a) { let i = 0; return this.replace(/%s/g, () => a[i++]); };
+String.prototype.format = function(...a) { let i = 0; return this.replace(/%[sd]/g, () => a[i++]); };
 const L = { url: p => '#' + p };
 function E(tag, attrs, children) {
     const n = document.createElement(tag);

@@ -226,6 +226,13 @@ Other common cases:
 - **A change was rolled back** — the AP restored its old settings because confirmation timed out. Run `mesh-sync status`, check the AP’s Wi-Fi, then publish again or roll back.
 - **Emergency stop** — on the Flint run `/etc/init.d/meshsync stop`. Wi-Fi keeps its last confirmed settings.
 
+## Remove an AP
+
+1. On the Flint's **Mesh Wi-Fi** page, select **Remove** next to the AP under **Synchronization**. The Flint stops managing and monitoring it. If it was the first AP, the next AP you enroll takes over that role.
+2. On the AP's **Mesh node** page, select **Leave mesh**. This removes the Flint's two keys and the AP's enrollment. Steering on the AP goes back to usteer.
+
+The AP keeps serving its current Wi-Fi settings. Its node ID and chosen networks stay, so you can pair it again later the normal way. Over SSH the same steps are `uci delete meshmon.<id> && uci commit meshmon && /etc/init.d/meshmon reload` on the Flint (clear `meshsync.local.canary` too if it pointed at that AP). On the AP, remove the two `command="/usr/bin/mesh-…` lines from /etc/dropbear/authorized_keys and delete /etc/mesh-sync/agent.json.
+
 ## Roll back or uninstall
 
 Uninstalling leaves your Wi-Fi as it was last applied. Only the management and monitoring stop.

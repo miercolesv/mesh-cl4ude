@@ -87,7 +87,7 @@ function summary() {
 }
 function submit(req) {
     let args = req.args;
-    if (index(['preview','publish','rollback','probe','enroll','discover','close'], args.action) < 0 ||
+    if (index(['preview','publish','rollback','probe','enroll','discover','close','remove'], args.action) < 0 ||
         type(args.payload) != 'string' || length(args.payload) > 2048) return { error:'invalid-input' };
     let data;
     try { data = json(args.payload); } catch (e) { return { error:'invalid-input' }; }

@@ -70,11 +70,24 @@ return view.extend({
             message.replaceChildren(el('p', error ? 'alert-message error' : 'alert-message notice', text));
         }
         function report(data) {
-            status.replaceChildren(grid(['Access point', 'Role', 'Revision', 'Last result', 'Age'],
+            const t = grid(['Access point', 'Role', 'Revision', 'Last result', 'Age', ''],
                 data.nodes.map(n => [n.label, n.id === data.controller ? 'Controller' :
                     n.id === data.canary ? 'First AP' : n.enrolled ? 'Managed' : 'Monitoring only',
                     n.revision, n.missing?.length ? n.state + ' · ' + n.missing.join(', ') : n.state,
-                    n.age == null ? null : n.age + 's'])));
+                    n.age == null ? null : n.age + 's', null]));
+            // A Remove button for every AP; the controller itself stays.
+            data.nodes.forEach((n, i) => {
+                if (n.id === data.controller) return;
+                const cell = t.tBodies[0].rows[i].lastElementChild;
+                cell.textContent = '';
+                const b = button('Remove', 'negative', () => confirm('Remove ' + n.label,
+                    'Stop managing and monitoring ' + n.label + '? Its Wi-Fi keeps the current settings. ' +
+                    'Afterwards select Leave mesh on its Mesh node page to remove the controller\'s keys there.',
+                    el('p', '', n.id + ' · ' + (n.host || '')), 'remove', { id:n.id }));
+                b.disabled = busy;
+                cell.append(b);
+            });
+            status.replaceChildren(t);
         }
         async function refresh(force) {
             try {
@@ -113,6 +126,9 @@ return view.extend({
                     } else if (r.state === 'review') {
                         notify('Review the selected interfaces before continuing.');
                         review(action, data, r);
+                    } else if (r.state === 'removed') {
+                        await refresh(true);
+                        notify('Removed ' + r.id + '. Select Leave mesh on its Mesh node page to finish.');
                     } else if (['verified','incomplete'].includes(r.state)) {
                         await refresh(true);
                         notify(r.state === 'verified' ? 'All participating APs verified.' :
@@ -134,7 +150,7 @@ return view.extend({
         function confirm(title, text, table, action, data) {
             const actions = el('div', 'right');
             actions.append(button('Cancel', 'neutral', () => ui.hideModal()), ' ',
-                button(title, action === 'rollback' ? 'negative' : 'apply', () => {
+                button(action === 'remove' ? 'Remove' : title, ['rollback', 'remove'].includes(action) ? 'negative' : 'apply', () => {
                     ui.hideModal();
                     run(action, data);
                 }));

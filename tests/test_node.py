@@ -74,6 +74,7 @@ class Node(unittest.TestCase):
                 .replace('/usr/sbin/mesh-radio', f'{d}/bin/mesh-radio')
                 .replace('/usr/sbin/mesh-diag', f'{d}/bin/mesh-diag')
                 .replace('/etc/init.d/meshsync', f'{d}/bin/initd')
+                .replace('/etc/dropbear/authorized_keys', f'{d}/authorized_keys')
                 .replace('uci.cursor()', f"uci.cursor('{d}', '{d}/delta')")
                 .replace('return { meshnode:', 'let api = { meshnode:'))
         (d / 'rpc.uc').write_text(code + '\nprint(sprintf("%J", api.meshnode[ARGV[0]].call({args:json(ARGV[1])})));')
@@ -150,6 +151,22 @@ class Node(unittest.TestCase):
                 break
             time.sleep(0.1)
         self.assertIn('survey phy1-ap0 --yes', (self.d / 'calls').read_text())
+
+    def test_leave(self):
+        self.rpc('configure', id='hall', targets=['wifinet2'])
+        keys = self.d / 'authorized_keys'
+        keys.write_text('ssh-ed25519 AAAAadmin me@laptop\n'
+                        'command="/usr/bin/mesh-agent hall stream",no-port-forwarding,no-pty ssh-ed25519 AAAAmon\n'
+                        'command="/usr/bin/mesh-sync receive",no-port-forwarding,no-pty ssh-ed25519 AAAAsync\n')
+        (self.d / 'data/agent.json').write_text(json.dumps(dict(epoch='e', revision=3)))
+        self.assertEqual(self.rpc('leave'), dict(state='left', keys_removed=2))
+        self.assertEqual(keys.read_text().strip(), 'ssh-ed25519 AAAAadmin me@laptop')
+        self.assertEqual(oct(keys.stat().st_mode & 0o777), '0o600')
+        self.assertFalse((self.d / 'data/agent.json').exists())
+        s = self.rpc('status')
+        self.assertEqual((s['node']['id'], s['sync']['enrolled']), ('hall', False))
+        (self.d / 'data/agent.json').write_text(json.dumps(dict(epoch='e', revision=3, pending=dict(revision=4))))
+        self.assertEqual(self.rpc('leave')['error'], 'change-pending')
 
     def test_controller_cannot_pair(self):
         (self.d / 'meshsync').write_text("config sync 'local'\n option id 'flint'\n option controller '1'\n list target 'wifinet2'\n")

@@ -423,6 +423,16 @@ exec "$d/exec" receive
         self.assertFalse((self.base / 'floor1/reloads').exists())
         self.assertFalse((d / 'reloads').exists())
         self.assertIn('floor1 verified', self.call('status'))
+        # Removing the only AP clears the canary; the next AP takes its place.
+        self.assertEqual(self.web('remove', 1, id='flint')['state'], 'invalid-node')
+        self.assertEqual(self.web('remove', 1, id='floor1')['state'], 'removed')
+        self.assertNotIn('floor1', (d / 'meshmon').read_text())
+        self.assertNotIn('canary', conf.read_text())
+        self.assertEqual(self.web('preview', 1, ssid='X', encryption='psk2', key='')['state'], 'add-first-ap')
+        r = self.web('probe', 1, **dict(data, id='hall', host='hall', label='Hall'))
+        self.assertEqual(r['state'], 'review')
+        self.assertEqual(self.web('enroll', 1, token=r['token'])['state'], 'verified')
+        self.assertIn("option canary 'hall'", conf.read_text())
 
     def test_setup_controller_from_luci(self):
         d = self.base / 'flint'

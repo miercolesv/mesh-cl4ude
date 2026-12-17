@@ -158,6 +158,34 @@ function survey(req) {
     return { state:'started' };
 }
 
+// Leave the mesh on this AP: remove the controller's two forced-command keys
+// and the enrollment state. Wi-Fi, the node ID and the chosen networks stay,
+// so the AP keeps serving and can be paired again later.
+function leave() {
+    let c = uci.cursor(), cfg = c.get_all('meshsync', 'local') || {};
+    if (cfg.controller == '1') return { error:'controller-cannot-leave' };
+    let agent = read('/etc/mesh-sync/agent.json');
+    if (agent?.pending) return { error:'change-pending' };
+    let pid = running(run + 'pair.pid');
+    if (pid) shell('kill ' + pid);
+    if (cfg.steering == 'active') shell('/usr/bin/mesh-sync steering shadow');
+    let path = '/etc/dropbear/authorized_keys', old = fs.readfile(path) || '', removed = 0;
+    let kept = filter(split(old, '\n'), function(l) {
+        let mesh = match(l, /^command="\/usr\/bin\/mesh-(agent [A-Za-z0-9_]+ stream|sync receive)",/);
+        if (mesh) removed++;
+        return !mesh;
+    });
+    if (removed) {
+        let body = join('\n', kept);
+        if (fs.writefile(path + '.new', body) != length(body) || !fs.chmod(path + '.new', 0600) ||
+            !fs.rename(path + '.new', path)) return { error:'write-failed' };
+    }
+    fs.unlink('/etc/mesh-sync/agent.json');
+    fs.unlink(run + 'trial-permit');
+    fs.unlink(run + 'neighbors.json');
+    return { state:'left', keys_removed:removed };
+}
+
 function diag() {
     return { text:shell('/usr/sbin/mesh-diag').out };
 }
@@ -174,5 +202,6 @@ return { meshnode: {
     pair: { args:{ action:'' }, call:pair },
     steering: { args:{ mode:'' }, call:steering },
     survey: { args:{ dev:'' }, call:survey },
+    leave: { call:leave },
     diag: { call:diag }
 } };

@@ -15,7 +15,8 @@
                     "configure",
                     "pair",
                     "steering",
-                    "survey"
+                    "survey",
+                    "leave"
                 ]
             }
         }

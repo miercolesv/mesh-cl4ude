@@ -10,6 +10,7 @@ const callPair = rpc.declare({ object: 'meshnode', method: 'pair', params: [ 'ac
 const callSteering = rpc.declare({ object: 'meshnode', method: 'steering', params: [ 'mode' ], reject: true });
 const callSurvey = rpc.declare({ object: 'meshnode', method: 'survey', params: [ 'dev' ], reject: true });
 const callDiag = rpc.declare({ object: 'meshnode', method: 'diag', reject: true });
+const callLeave = rpc.declare({ object: 'meshnode', method: 'leave', reject: true });
 
 const BAND = { '2g': '2.4 GHz', '5g': '5 GHz', '6g': '6 GHz' };
 const STATE = {
@@ -153,6 +154,13 @@ return view.extend({
 					'click': ui.createHandlerFn(this, () => this.run(() => callPair('start'))) }, _('Start pairing')));
 				if (!n.id)
 					items.push(E('div', { 'class': 'cbi-value-description' }, _('Save a node ID and networks first.')));
+				if (s.enrolled)
+					items.push(' ', E('button', { 'class': 'btn cbi-button cbi-button-negative',
+						'click': () => this.confirm(_('Leave the mesh'),
+							_('Remove the controller\'s keys and this node\'s enrollment? Wi-Fi keeps its current settings and steering returns to usteer. Remove the node on the router\'s Mesh Wi-Fi page too.'),
+							_('Leave'), () => this.run(callLeave,
+								r => ui.addNotification(null, E('p', {}, _('Left the mesh. Removed %d keys.').format(r.keys_removed)), 'info'))) },
+						_('Leave mesh')));
 			}
 			this.pairBox.replaceChildren(...items);
 		}
