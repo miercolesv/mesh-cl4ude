@@ -296,7 +296,8 @@ Uninstalling leaves your Wi-Fi as it was last applied. Only the management and m
 mesh-sync steering shadow 2>/dev/null           # restores usteer if needed
 /etc/init.d/meshmon stop 2>/dev/null; /etc/init.d/meshmon disable 2>/dev/null
 /etc/init.d/meshsync stop; /etc/init.d/meshsync disable
-apk del luci-app-mesh mesh-controller mesh-sync mesh-agent
+apk del luci-app-mesh luci-app-mesh-ap mesh-controller mesh-sync mesh-agent   # Flint
+apk del luci-app-mesh-ap mesh-sync mesh-agent                                 # each AP
 ```
 
 On each AP, remove the two restricted keys, and keep your own administration keys:
